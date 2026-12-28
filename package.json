@@ -1,0 +1,76 @@
+{
+  "name": "kugou-lite-player",
+  "productName": "Kugou Lite Player",
+  "version": "1.2.0",
+  "private": true,
+  "description": "酷狗概念版第三方桌面播放器：Vue 3 + Electron + KuGouMusicApi",
+  "author": "Kugou Lite Player",
+  "main": "electron/main.cjs",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "server": "node server/index.cjs",
+    "start": "node server/index.cjs",
+    "app": "electron .",
+    "setup:api": "npm --prefix server/kugou-api install --omit=dev --no-audit --no-fund",
+    "dist:win": "vite build && electron-builder --win zip --x64"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^6.0.1",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "lucide-vue-next": "^0.577.0",
+    "pinia": "^4.1.1",
+    "resedit": "^3.1.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vue": "^3.5.48",
+    "vue-router": "^5.7.7"
+  },
+  "build": {
+    "appId": "com.kugoulite.player",
+    "productName": "Kugou Lite Player",
+    "asar": false,
+    "afterPack": "scripts/afterPack.cjs",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "extraFiles": [
+      {
+        "from": "使用说明.txt",
+        "to": "使用说明.txt"
+      }
+    ],
+    "files": [
+      "dist/**/*",
+      "!dist/**/*.map",
+      "server/index.cjs",
+      "server/kugou-api/**/*",
+      "!server/kugou-api/docs/**",
+      "!server/kugou-api/.github/**",
+      "electron/**/*",
+      "build/icon.png",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "artifactName": "KugouLitePlayer-${version}-win-x64.${ext}"
+    }
+  }
+}

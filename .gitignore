@@ -1,0 +1,7 @@
+node_modules/
+dist/
+release/
+data/
+server/kugou-api/node_modules/
+*.log
+.DS_Store

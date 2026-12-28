@@ -1,0 +1,118 @@
+/* Breeze 风格设计变量：克制的蓝灰配色、细边框、小圆角 */
+:root {
+  --font-sans: 'Inter Variable', 'Inter', 'Noto Sans SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Microsoft YaHei UI',
+    'PingFang SC', 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', 'Menlo', monospace;
+
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+
+  --sidebar-w: 236px;
+  --topbar-h: 54px;
+  --player-h: 78px;
+
+  --accent: #3daee9;
+  --accent-hover: #2b9fda;
+  --accent-active: #1e8fca;
+  --accent-text: #1a82bb;
+  --accent-contrast: #ffffff;
+
+  --danger: #da4453;
+  --danger-soft: rgba(218, 68, 83, 0.12);
+  --success: #27ae60;
+  --success-soft: rgba(39, 174, 96, 0.13);
+  --warning: #e08a1e;
+  --warning-soft: rgba(224, 138, 30, 0.14);
+  --gold: #b7852c;
+
+  --shadow-sm: 0 1px 2px rgba(16, 24, 32, 0.06), 0 1px 1px rgba(16, 24, 32, 0.04);
+  --shadow-md: 0 4px 14px rgba(16, 24, 32, 0.1), 0 1px 3px rgba(16, 24, 32, 0.06);
+  --shadow-lg: 0 18px 48px rgba(12, 20, 28, 0.2), 0 4px 12px rgba(12, 20, 28, 0.1);
+
+  --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+:root,
+:root[data-theme='light'] {
+  --bg: #f1f3f5;
+  --bg-window: #e7ebee;
+  --surface: #ffffff;
+  --surface-2: #f7f8fa;
+  --surface-3: #edf0f3;
+  --surface-hover: #eaeef2;
+  --sidebar-bg: #e7ebee;
+  --player-bg: #eef1f4;
+  --topbar-bg: rgba(241, 243, 245, 0.92);
+  --border: #d3dae0;
+  --border-soft: #e3e8ed;
+  --border-strong: #b9c3cc;
+  --text: #1b2127;
+  --text-2: #55616d;
+  --text-3: #85919c;
+  --scrollbar: #c0cad3;
+  --accent-soft: rgba(61, 174, 233, 0.13);
+  --accent-softer: rgba(61, 174, 233, 0.07);
+  --selection: rgba(61, 174, 233, 0.24);
+  --backdrop: rgba(18, 25, 32, 0.44);
+  --hero-bg: #e4f1fa;
+  --hero-border: #c5e0f2;
+  --hero-text: #14364d;
+  --hero-text-2: #46677d;
+  --login-brand-bg: #1f2b36;
+  --login-brand-text: #eef4f8;
+  --cover-shadow: 0 12px 30px rgba(20, 40, 60, 0.18), 0 2px 6px rgba(20, 40, 60, 0.12);
+  --lyric-fill: #1b82bc;
+  --lyric-dim: #9aa7b2;
+  --input-bg: #ffffff;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --bg: #1a1d20;
+  --bg-window: #202326;
+  --surface: #272b2f;
+  --surface-2: #2c3135;
+  --surface-3: #33383d;
+  --surface-hover: #32373c;
+  --sidebar-bg: #202326;
+  --player-bg: #22262a;
+  --topbar-bg: rgba(26, 29, 32, 0.92);
+  --border: #383e44;
+  --border-soft: #2e3439;
+  --border-strong: #4d565e;
+  --text: #edf1f4;
+  --text-2: #a6b1bb;
+  --text-3: #77838e;
+  --scrollbar: #454e57;
+  --accent: #3daee9;
+  --accent-hover: #52bbf1;
+  --accent-active: #2a9fdb;
+  --accent-text: #6ec5f3;
+  --accent-soft: rgba(61, 174, 233, 0.18);
+  --accent-softer: rgba(61, 174, 233, 0.1);
+  --danger: #e05a68;
+  --danger-soft: rgba(224, 90, 104, 0.16);
+  --success: #3fbf74;
+  --success-soft: rgba(63, 191, 116, 0.16);
+  --warning: #eda23f;
+  --warning-soft: rgba(237, 162, 63, 0.16);
+  --gold: #e0b05e;
+  --selection: rgba(61, 174, 233, 0.36);
+  --backdrop: rgba(0, 0, 0, 0.58);
+  --hero-bg: #1d3344;
+  --hero-border: #2c4c63;
+  --hero-text: #e6f3fb;
+  --hero-text-2: #9fc2d8;
+  --login-brand-bg: #17222c;
+  --login-brand-text: #e9f1f7;
+  --cover-shadow: 0 14px 36px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.35);
+  --lyric-fill: #7bcbf6;
+  --lyric-dim: #6d7b86;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 22px 56px rgba(0, 0, 0, 0.55), 0 6px 16px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
+}
