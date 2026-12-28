@@ -23,17 +23,22 @@ if (process.platform === 'linux' && typeof process.getuid === 'function' && proc
   app.commandLine.appendSwitch('no-sandbox');
 }
 
-// ---- 内存占用优化：减少 Chromium 常驻渲染/后台服务，限制 V8 堆上限 ----
-// 如果个别显卡驱动出现黑屏或没声音，可以用 KG_COMPAT=1 启动退回兼容模式（独立 GPU/音频进程）
+// ---- 内存占用优化：默认只做低风险项，避免 Windows 上 GPU/网络进程合并导致白屏 ----
+// KG_COMPAT=1：关闭硬件加速（个别显卡驱动黑屏/白屏时用）
+// KG_TURBO=1 ：可选激进模式，合并 GPU/音频/网络进程（Linux 正常，部分 Windows 显卡会白屏，默认关闭）
 const COMPAT_MODE = process.env.KG_COMPAT === '1';
+const TURBO_MODE = !COMPAT_MODE && process.env.KG_TURBO === '1';
 const DISABLED_FEATURES = [
   'SpareRendererForSitePerProcess', 'Translate', 'MediaRouter', 'OptimizationHints', 'AutofillServerCommunication',
   'CalculateNativeWinOcclusion', 'BackForwardCache', 'InterestFeedContentSuggestions', 'PrivacySandboxSettings4',
   'NetworkTimeServiceQuerying',
-].concat(COMPAT_MODE ? [] : ['AudioServiceOutOfProcess', 'NetworkServiceInProcess']);
+].concat(TURBO_MODE ? ['AudioServiceOutOfProcess', 'NetworkServiceInProcess'] : []);
 app.commandLine.appendSwitch('disable-features', DISABLED_FEATURES.join(','));
 app.commandLine.appendSwitch('renderer-process-limit', '1');
-if (!COMPAT_MODE) {
+if (COMPAT_MODE) {
+  app.disableHardwareAcceleration();
+}
+if (TURBO_MODE) {
   app.commandLine.appendSwitch('in-process-gpu');
   app.commandLine.appendSwitch('enable-features', 'NetworkServiceInProcess');
 }
@@ -568,6 +573,10 @@ function createWindow(origin) {
       if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     }
   });
+  win.webContents.on('render-process-gone', (_e, details) => {
+    writeLog(`[electron] 渲染进程退出: reason=${details && details.reason} exitCode=${details && details.exitCode}\n`);
+  });
+  win.webContents.on('unresponsive', () => writeLog('[electron] 窗口无响应\n'));
   win.webContents.on('did-fail-load', (_e, _code, _desc, url, isMainFrame) => {
     if (!isMainFrame || quitting || !url || !isInternal(url)) return;
     setTimeout(() => {

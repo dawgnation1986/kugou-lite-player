@@ -1,12 +1,12 @@
 # 概念播放器 · Kugou Lite
 
-**v1.4.0** · 拿来就能用的酷狗概念版第三方桌面播放器：**Vue 3 + Vite + TypeScript + Pinia** 前端，**Electron** 桌面外壳，后端是 **Express** 代理并内置 [KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi)（`platform=lite`，即酷狗概念版接口，v1.4 起在本地服务进程内直接加载）。
+**v1.4.1** · 拿来就能用的酷狗概念版第三方桌面播放器：**Vue 3 + Vite + TypeScript + Pinia** 前端，**Electron** 桌面外壳，后端是 **Express** 代理并内置 [KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi)（`platform=lite`，即酷狗概念版接口，v1.4 起在本地服务进程内直接加载）。
 
 界面走 KDE Breeze 的浅/深蓝灰路线：纯色分层、细边框、Lucide 线性图标、Inter + 系统字体，不做渐变霓虹和拟物玻璃。登录/注册页保留浅色双栏 + 三 tab（扫码 / 手机 / 注册指引）。
 
 - GitHub 仓库：<https://github.com/dawgnation1986/kugou-lite-player>
 - 最新版下载：<https://github.com/dawgnation1986/kugou-lite-player/releases/latest>
-- v1.4.0 更新包：`release/KugouLitePlayer-1.4.0-win-x64.zip`
+- v1.4.1 修复包：`release/KugouLitePlayer-1.4.1-win-x64.zip`
 
 ![v1.4 设置 · 侧边栏分类与 7 段均衡器](screenshots/99-v14-settings-playback-eq.png)
 
@@ -22,14 +22,22 @@
 
 ---
 
+## v1.4.1 修复内容（Windows 白屏）
+
+- 修复 Windows 实机打开 v1.4.0 后窗口标题正常但内容区整片空白的问题：v1.4.0 默认启用的 `in-process-gpu`、音频/网络进程合并会与部分 Windows 显卡/网络环境冲突，导致页面加载了但无法合成显示（或资源请求异常）。
+- v1.4.1 默认恢复独立 GPU/网络进程，只保留低风险优化：KuGouMusicApi 并入本地服务进程（不再单开 Node 子进程）、`renderer-process-limit=1`、V8 堆上限 256MB、关闭后台翻译/媒体路由/组件更新等；Linux Xvfb 实测默认模式 Electron 4 个进程、working set 约 405 MB（v1.4.0 激进模式约 377 MB，v1.3 旧版 460~517 MB 且额外有两个 Node 子进程）。
+- 原激进进程合并改为可选：设置环境变量 `KG_TURBO=1` 才启用（Linux 正常；Windows 部分显卡会白屏，不建议普通用户开）。`KG_COMPAT=1` 现在会直接关闭硬件加速，供个别显卡驱动异常时兜底。
+- 新增渲染进程崩溃/无响应日志记录。
+- v1.4.0 已存在的程序目录 `data` 可直接沿用，无需重新迁移。
+
 ## v1.4.0 更新内容
 
 ### 1. 降低内存占用
 
-- **Chromium 进程合并**：`in-process-gpu` 把 GPU 进程并入主进程；关闭 `AudioServiceOutOfProcess` / `NetworkServiceInProcess` 特性让音频和网络服务不再单独拉 Utility 进程（Linux Xvfb 下 Electron 自身从 4~5 个进程降到 3 个：主进程 / 网络服务 / 渲染进程；播放音频时不再多一个 Audio Service）。个别显卡驱动如遇黑屏或没声音，可用环境变量 `KG_COMPAT=1` 退回兼容模式（保留独立 GPU/音频进程）。
+- **Chromium 进程合并（v1.4.1 起改为 `KG_TURBO=1` 可选，默认关闭）**：v1.4.0 默认启用 `in-process-gpu` 并合并音频/网络服务，在部分 Windows 机器上导致白屏；v1.4.1 默认恢复独立 GPU/网络进程，只在手动设置 `KG_TURBO=1` 时启用激进合并。
 - **KuGouMusicApi 进程内加载**：v1.3 是「Electron 主进程 → server/index.cjs 子进程 → kugou-api/app.js 子进程」三层；v1.4 把 KuGouMusicApi 直接 `require` 进本地 Express 服务里启动（启动失败会自动回退独立子进程），常驻 Node 进程从 2 个减到 1 个，Linux 实测本地服务 RSS 从约 106 + 117 MB 降到约 40~50 MB（启动后）。
 - **V8 / 后台服务限制**：`--max-old-space-size=256 --optimize-for-size`、`renderer-process-limit=1`、关闭翻译/媒体路由/优化提示/自动填充/后退缓存等后台特性与后台联网、组件更新。
-- **实测参考（Linux Xvfb 无头环境，Windows 实机未测）**：Electron 应用进程 working set 空闲约 377 MB（合并前同环境约 460~510 MB，播放时曾到 510+ MB），整机 Electron 相关进程从 7 个降到 4 个。Windows 任务管理器里原来的 501 MB 截图对应旧版，新版以你机器实际任务管理器读数为准。
+- **实测参考（Linux Xvfb 无头环境）**：v1.4.1 默认模式 Electron 4 个进程（Browser/GPU/Network/Tab）、空闲 working set 约 405 MB；v1.4.0 激进模式约 377 MB（3 进程）；两者都把 KuGouMusicApi 合入本地服务（省掉约 100 MB 级 Node 子进程）。Windows 实机数值以任务管理器为准。
 
 ### 2. 数据目录迁出 C 盘 AppData
 
@@ -96,13 +104,13 @@
 
 ### 方式一：Windows 免安装包（推荐）
 
-1. 解压 `release/KugouLitePlayer-1.4.0-win-x64.zip`（或从 [GitHub Releases](https://github.com/dawgnation1986/kugou-lite-player/releases/latest) 下载）到一个**有写入权限的目录**，例如 `D:\KugouLitePlayer`（不要放 `C:\Program Files`）。
+1. 解压 `release/KugouLitePlayer-1.4.1-win-x64.zip`（或从 [GitHub Releases](https://github.com/dawgnation1986/kugou-lite-player/releases/latest) 下载）到一个**有写入权限的目录**，例如 `D:\KugouLitePlayer`（不要放 `C:\Program Files`）。
 2. 双击 **`Kugou Lite Player.exe`**。程序自动在 `127.0.0.1` 选空闲端口启动本地服务并加载界面。
 3. 数据全部在 exe 同级 `data/` 下；旧版 v1.3 首次启动会自动迁移旧 AppData 数据过来。
 4. 关闭窗口默认最小化到托盘继续播放；彻底退出请右键托盘图标 →「退出概念播放器」，或在 设置 → 托盘与后台 关掉开关。
 
 > 首次启动若 SmartScreen 提示「未知发布者」，点「更多信息 → 仍要运行」（exe 未代码签名）。
-> 若遇到黑屏/没声音，可在命令行用 `set KG_COMPAT=1` 后启动 exe，退回独立 GPU/音频进程的兼容模式再反馈日志。
+> 若遇到白屏/黑屏，先确认是 v1.4.1 或更新版本；仍异常时可在命令行用 `set KG_COMPAT=1` 后启动 exe（关闭硬件加速）并把 `data\logs\server.log` 发来。不建议普通用户设置 `KG_TURBO=1`。
 
 ### 方式二：源码一键启动（Windows，Node.js 18+，实际需要 Node 22+ 运行 SQLite 新后端）
 
@@ -123,7 +131,7 @@ npm run app                      # Electron 桌面窗口
 
 ---
 
-## v1.4.0 界面截图
+## v1.4.0 界面截图（v1.4.1 界面一致）
 
 | 侧边栏歌单分组 | 折叠歌单分组 | 歌单右键/更多菜单 |
 | --- | --- | --- |
@@ -234,7 +242,7 @@ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-
 npx electron-builder --win zip --x64
 ```
 
-- 输出：`release/KugouLitePlayer-1.4.0-win-x64.zip`（约 150 MB）。
+- 输出：`release/KugouLitePlayer-1.4.1-win-x64.zip`（约 150 MB）。
 - `package.json` 的 `build.files` 包含 `dist/**/*`、`server/index.cjs`、`server/db.cjs`、`server/kugou-api/**/*`、`electron/**/*`、`build/icon.*`、`package.json`；`asar: false`；`signAndEditExecutable: false`，由 `scripts/afterPack.cjs` 用 `resedit` 写 exe 图标和版本。
 - exe 未代码签名，SmartScreen 提示属正常现象。
 
@@ -252,8 +260,8 @@ npx electron-builder --win zip --x64
 
 ## 常见问题
 
-- **界面白屏 / 启动失败**：看程序目录 `data/logs/server.log`。常见原因：放在了无写入权限的目录、端口被占用、杀毒软件拦截本地回环服务。可尝试把程序移到 D 盘普通目录或以 `KG_COMPAT=1` 启动。
-- **内存怎么还比较高**：Electron 本身有 Chromium 基础开销，v1.4 已合并 GPU/音频辅助进程、把 KuGouMusicApi 合入本地服务；如果打开开发者工具、切换很多页面或加载大量封面，任务管理器数字会上升，属正常。设置 → 本地数据 里能直接看到各 Electron 进程的内存。
+- **界面白屏 / 启动失败**：先升级到 v1.4.1（移除了默认的 `in-process-gpu`/进程合并）；再看程序目录 `data/logs/server.log`。常见原因：放在了无写入权限的目录、端口被占用、杀毒软件拦截本地回环服务。仍白屏可把程序移到 D 盘普通目录或以 `KG_COMPAT=1` 启动（关闭硬件加速）。
+- **内存怎么还比较高**：Electron 本身有 Chromium 基础开销，v1.4.1 已把 KuGouMusicApi 合入本地服务并限制 V8 堆；默认不合并 GPU 进程是为避免 Windows 白屏。如果打开开发者工具、切换很多页面或加载大量封面，任务管理器数字会上升，属正常。设置 → 本地数据 里能直接看到各 Electron 进程的内存。
 - **迷你播放器窗口太小想放大**：点迷你窗右上角「返回主窗口」会恢复进入前的窗口大小和位置；也可以在托盘菜单里切换。
 - **全局媒体键无效**：可能被其他播放器/驱动占用；日志 `data/logs/server.log` 会写 `[electron] 全局媒体键注册失败（可能被其他程序占用）: MediaPlayPause`，换一个播放器释放快捷键或重启应用即可。
 - **本地扫描不到歌**：只扫描 MP3 / FLAC / WAV / M4A / AAC / OGG / OPUS，单个文件小于 30KB 会跳过；隐藏文件、`node_modules`、回收站目录跳过；最多 6000 首、8 层目录。扫描不到请确认选的是文件夹而不是单个文件。

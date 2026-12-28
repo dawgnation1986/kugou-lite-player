@@ -1,7 +1,7 @@
 {
   "name": "kugou-lite-player",
   "productName": "Kugou Lite Player",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "酷狗概念版第三方桌面播放器：Vue 3 + Electron + KuGouMusicApi",
   "author": "Kugou Lite Player",
