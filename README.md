@@ -93,6 +93,16 @@ npm run app                      # Electron 桌面窗口（自动启动本地服
 | --- | --- | --- |
 | ![云端更新](screenshots/58-settings-update.png) | ![搜索歌手](screenshots/52-search-singer.png) | ![搜索专辑](screenshots/54-search-album.png) |
 
+### Electron 桌面端实测（v1.2.0，1440×900）
+
+| Electron · 登录首屏 | Electron · 私人漫游 | Electron · 评论抽屉 |
+| --- | --- | --- |
+| ![Electron 登录](screenshots/61-electron-v12-login.png) | ![Electron 私人漫游](screenshots/62-electron-v12-fm.png) | ![Electron 评论](screenshots/63-electron-v12-comments.png) |
+
+| Electron · 更多菜单（倍速/定时关闭） | Electron · 云端更新（实测测速） | Electron · 首页 |
+| --- | --- | --- |
+| ![Electron 更多](screenshots/64-electron-v12-more.png) | ![Electron 云端更新](screenshots/65-electron-v12-settings.png) | ![Electron 首页](screenshots/60-electron-v12-home.png) |
+
 ## 早期版本界面截图
 
 | 每日推荐 | 排行榜 |
