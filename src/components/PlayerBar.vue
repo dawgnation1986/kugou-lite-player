@@ -7,6 +7,7 @@ import {
   ListMusic,
   ListOrdered,
   Loader2,
+  Minimize2,
   Music2,
   Pause,
   Play,
@@ -89,6 +90,10 @@ watch(() => track.value?.mixId, (mixId) => loadCollectCount(track.value), { imme
 async function onLike() {
   const t = track.value
   if (!t) return
+  if (t.source === 'local') {
+    ui.toast('本地歌曲不支持同步到酷狗红心', 'info', 2000)
+    return
+  }
   if (!user.loggedIn) {
     ui.toast('请先登录酷狗账号，再喜欢歌曲', 'info')
     router.push({ name: 'login', query: { redirect: route.fullPath } })
@@ -199,6 +204,14 @@ async function onLike() {
         @click="openPlayer"
       >
         <Captions :size="18" />
+      </button>
+      <button
+        class="icon-btn"
+        type="button"
+        title="迷你播放器（紧凑小窗，内置迷你模式）"
+        @click="router.push({ name: 'mini' })"
+      >
+        <Minimize2 :size="17" />
       </button>
       <button
         class="icon-btn"

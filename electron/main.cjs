@@ -2,12 +2,12 @@
 
 /**
  * Kugou Lite Player —— Electron 主进程
- * 启动流程：选一个本机空闲端口 → 用 Electron 自带 Node 运行 server/index.cjs（内部再拉起 KuGouMusicApi）
+ * 启动流程：选一个本机空闲端口 → 用 Electron 自带 Node 运行 server/index.cjs（KuGouMusicApi 进程内加载）
  * → 轮询本地服务就绪 → BrowserWindow 加载 http://127.0.0.1:<port>/。
  * 打包时关闭 asar（见 package.json build.asar=false），让子进程能直接从真实文件系统读取内置接口源码。
  */
 
-const { app, BrowserWindow, Menu, shell, dialog, Tray, nativeImage, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog, Tray, nativeImage, ipcMain, globalShortcut } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -23,6 +23,24 @@ if (process.platform === 'linux' && typeof process.getuid === 'function' && proc
   app.commandLine.appendSwitch('no-sandbox');
 }
 
+// ---- 内存占用优化：减少 Chromium 常驻渲染/后台服务，限制 V8 堆上限 ----
+// 如果个别显卡驱动出现黑屏或没声音，可以用 KG_COMPAT=1 启动退回兼容模式（独立 GPU/音频进程）
+const COMPAT_MODE = process.env.KG_COMPAT === '1';
+const DISABLED_FEATURES = [
+  'SpareRendererForSitePerProcess', 'Translate', 'MediaRouter', 'OptimizationHints', 'AutofillServerCommunication',
+  'CalculateNativeWinOcclusion', 'BackForwardCache', 'InterestFeedContentSuggestions', 'PrivacySandboxSettings4',
+  'NetworkTimeServiceQuerying',
+].concat(COMPAT_MODE ? [] : ['AudioServiceOutOfProcess', 'NetworkServiceInProcess']);
+app.commandLine.appendSwitch('disable-features', DISABLED_FEATURES.join(','));
+app.commandLine.appendSwitch('renderer-process-limit', '1');
+if (!COMPAT_MODE) {
+  app.commandLine.appendSwitch('in-process-gpu');
+  app.commandLine.appendSwitch('enable-features', 'NetworkServiceInProcess');
+}
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256 --optimize-for-size');
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-component-update');
+
 let mainWindow = null;
 let serverProc = null;
 let logStream = null;
@@ -32,10 +50,36 @@ let logFile = '';
 let tray = null;
 let trayBalloonShown = false;
 let closeToTray = true;
-const trayState = { hasTrack: false, playing: false, title: '', artist: '', liked: false };
+let miniMode = false;
+let normalWindowBounds = null;
+const trayState = { hasTrack: false, playing: false, title: '', artist: '', liked: false, mini: false };
 
 function desktopSettingsFile() {
-  return path.join(app.getPath('userData'), 'desktop-settings.json');
+  return path.join(resolveDataDir(), 'desktop-settings.json');
+}
+
+// v1.3 及更早版本的数据在 %APPDATA%/Kugou Lite Player 下，升级到 v1.4 后统一迁到应用目录旁的 data 下
+function migrateLegacyData() {
+  const dataDir = resolveDataDir();
+  const legacyRoot = app.getPath('userData');
+  if (!legacyRoot) return;
+  if (path.resolve(dataDir) === path.resolve(path.join(legacyRoot, 'data'))) return;
+  const copyIfMissing = (src, dst, label) => {
+    try {
+      if (!fs.existsSync(src) || fs.existsSync(dst)) return;
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+      writeLog(`[electron] 已迁移旧数据 ${label}: ${src} -> ${dst}\n`);
+    } catch (e) {
+      writeLog(`[electron] 迁移旧数据失败 ${label}: ${e.message}\n`);
+    }
+  };
+  fs.mkdirSync(dataDir, { recursive: true });
+  copyIfMissing(path.join(legacyRoot, 'data', 'session.json'), path.join(dataDir, 'session.json'), 'session.json');
+  copyIfMissing(path.join(legacyRoot, 'data', 'kugou-lite.db'), path.join(dataDir, 'kugou-lite.db'), 'kugou-lite.db');
+  copyIfMissing(path.join(legacyRoot, 'desktop-settings.json'), path.join(dataDir, 'desktop-settings.json'), 'desktop-settings.json');
+  copyIfMissing(path.join(legacyRoot, 'data', 'desktop-settings.json'), path.join(dataDir, 'desktop-settings.json'), 'desktop-settings.json');
+  // 本地曲库如果记录了旧的相对路径不需要改：曲库存的是用户音乐文件的绝对路径
 }
 
 function loadDesktopSettings() {
@@ -105,6 +149,7 @@ function rebuildTrayMenu() {
   const trackLine = fullTrack.length > 44 ? fullTrack.slice(0, 44) + '…' : fullTrack;
   const menu = Menu.buildFromTemplate([
     { label: '显示主窗口', click: () => showMainWindow() },
+    { label: s.mini ? '返回主窗口' : '迷你播放器', click: () => { showMainWindow(); sendTrayCommand('toggle-mini'); } },
     { type: 'separator' },
     { label: trackLine, enabled: false },
     { label: s.playing ? '⏸  暂停' : '▶  播放', enabled: s.hasTrack, click: () => sendTrayCommand('toggle-play') },
@@ -142,6 +187,46 @@ function rebuildTrayMenu() {
   } catch {}
 }
 
+function setMiniMode(enabled) {
+  const on = Boolean(enabled);
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) {
+    miniMode = on;
+    return { ok: false, mini: miniMode };
+  }
+  try {
+    if (on && !miniMode) {
+      normalWindowBounds = win.getBounds();
+      const wasMaximized = win.isMaximized();
+      if (wasMaximized) win.unmaximize();
+      win.setResizable(true);
+      win.setMinimumSize(340, 460);
+      win.setSize(380, 560);
+      win.center();
+      win.setResizable(false);
+      win.setAlwaysOnTop(true, 'floating');
+    } else if (!on && miniMode) {
+      win.setAlwaysOnTop(false);
+      win.setResizable(true);
+      win.setMinimumSize(1000, 660);
+      if (normalWindowBounds && normalWindowBounds.width >= 1000 && normalWindowBounds.height >= 660) {
+        win.setBounds(normalWindowBounds);
+      } else {
+        win.setSize(1380, 880);
+      }
+    } else if (!on) {
+      return { ok: true, mini: false };
+    }
+    miniMode = on;
+    trayState.mini = on;
+    rebuildTrayMenu();
+    return { ok: true, mini: miniMode };
+  } catch (e) {
+    writeLog(`[electron] 切换迷你模式失败: ${e.message}\n`);
+    return { ok: false, mini: miniMode, message: e.message };
+  }
+}
+
 function createTray() {
   if (tray) return;
   try {
@@ -168,6 +253,7 @@ function setupIpc() {
     trayState.liked = Boolean(st.liked);
     trayState.title = String(st.title || '').slice(0, 120);
     trayState.artist = String(st.artist || '').slice(0, 80);
+    if (typeof st.mini === 'boolean') trayState.mini = st.mini;
     rebuildTrayMenu();
   });
   ipcMain.handle('app:get-desktop-settings', () => ({ closeToTray }));
@@ -182,11 +268,121 @@ function setupIpc() {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
   });
   ipcMain.on('window:show', () => showMainWindow());
+  ipcMain.handle('window:set-mini', (_event, enabled) => setMiniMode(enabled));
+
+  ipcMain.handle('local:pick-folder', async () => {
+    try {
+      const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const res = await dialog.showOpenDialog(win, {
+        title: '选择本地音乐文件夹',
+        properties: ['openDirectory'],
+      });
+      if (res.canceled || !res.filePaths || !res.filePaths.length) return { ok: false, canceled: true };
+      return { ok: true, folder: res.filePaths[0] };
+    } catch (e) {
+      return { ok: false, message: e.message || '无法打开文件夹选择框' };
+    }
+  });
+
+  ipcMain.handle('app:get-memory-info', () => {
+    try {
+      const metrics = app.getAppMetrics();
+      const processes = metrics.map((m) => ({
+        pid: m.pid,
+        type: m.type || '',
+        name: m.name || '',
+        workingSetMB: Math.round(((m.memory && m.memory.workingSetSize) || 0) / 102.4) / 10,
+        privateMB: Math.round(((m.memory && m.memory.privateBytes) || 0) / 102.4) / 10,
+      }));
+      const totalWorkingSetMB = Math.round(processes.reduce((a, b) => a + (b.workingSetMB || 0), 0) * 10) / 10;
+      const totalPrivateMB = Math.round(processes.reduce((a, b) => a + (b.privateMB || 0), 0) * 10) / 10;
+      const mainRssMB = Math.round((process.memoryUsage().rss / 1024 / 1024) * 10) / 10;
+      return { ok: true, workingSetMB: totalWorkingSetMB, privateMB: totalPrivateMB, totalWorkingSetMB, mainRssMB, processCount: processes.length, processes };
+    } catch (e) {
+      return { ok: false, message: e.message || '无法获取内存信息' };
+    }
+  });
+
+  ipcMain.handle('update:install', async (_event, payload) => {
+    if (!app.isPackaged) return { ok: false, message: '开发模式不能自动覆盖安装，请使用打包后的版本' };
+    if (!IS_WIN) return { ok: false, message: '自动覆盖安装目前仅支持 Windows 打包版' };
+    try {
+      const dataDir = resolveDataDir();
+      const stagingRoot = path.join(dataDir, 'updates', 'staging');
+      const stagingDir = payload && payload.stagingDir ? path.resolve(String(payload.stagingDir)) : '';
+      const rel = stagingDir ? path.relative(stagingRoot, stagingDir) : '';
+      if (!stagingDir || !rel || rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(stagingDir)) {
+        return { ok: false, message: '更新暂存目录无效，请重新下载或重新解压更新包' };
+      }
+      let srcRoot = stagingDir;
+      let entries = [];
+      try { entries = fs.readdirSync(stagingDir); } catch {}
+      let hasExe = entries.some((n) => /\.exe$/i.test(n));
+      if (!hasExe && entries.length === 1) {
+        const only = path.join(stagingDir, entries[0]);
+        try {
+          if (fs.statSync(only).isDirectory()) {
+            const sub = fs.readdirSync(only);
+            if (sub.some((n) => /\.exe$/i.test(n))) { srcRoot = only; hasExe = true; }
+          }
+        } catch {}
+      }
+      if (!hasExe) return { ok: false, message: '更新包里没有找到程序 exe，无法安装' };
+      const appDir = path.dirname(app.getPath('exe'));
+      const appExe = path.join(appDir, path.basename(app.getPath('exe')));
+      const updaterDir = path.join(dataDir, 'updates');
+      fs.mkdirSync(updaterDir, { recursive: true });
+      const batPath = path.join(updaterDir, 'apply-update.bat');
+      const zipPath = payload && payload.zipPath ? String(payload.zipPath) : '';
+      const bq = (p) => '"' + String(p).replace(/%/g, '%%') + '"';
+      const waitPs = [`Wait-Process -Id ${mainPidForUpdater()} -ErrorAction SilentlyContinue`];
+      if (serverProc && serverProc.pid) waitPs.push(`Wait-Process -Id ${Number(serverProc.pid)} -ErrorAction SilentlyContinue`);
+      waitPs.push('Start-Sleep -Milliseconds 900');
+      const lines = [
+        '@echo off',
+        'chcp 65001 >nul',
+        'setlocal',
+        'title Kugou Lite Player 更新',
+        `powershell -NoProfile -ExecutionPolicy Bypass -Command "${waitPs.join('; ')}"`,
+        `robocopy ${bq(srcRoot)} ${bq(appDir)} /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul`,
+        'set RC=%ERRORLEVEL%',
+        'if %RC% GEQ 8 (',
+        '  echo 更新文件复制失败，错误码 %RC%',
+        '  timeout /t 5 >nul',
+        '  exit /b %RC%',
+        ')',
+        `rmdir /s /q ${bq(stagingDir)} >nul 2>&1`,
+      ];
+      if (zipPath && fs.existsSync(zipPath)) lines.push(`del /f /q ${bq(zipPath)} >nul 2>&1`);
+      lines.push(`start "" ${bq(appExe)}`);
+      lines.push('del "%~f0"');
+      fs.writeFileSync(batPath, lines.join('\r\n') + '\r\n', 'utf8');
+      const child = spawn('cmd.exe', ['/d', '/s', '/c', `""${batPath}""`], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+      });
+      child.unref();
+      quitting = true;
+      setTimeout(() => {
+        try { app.quit(); } catch {}
+      }, 500);
+      return { ok: true, message: '更新程序已启动，应用即将退出并自动覆盖安装' };
+    } catch (e) {
+      writeLog(`[electron] 启动自动安装失败: ${e.message}\n`);
+      return { ok: false, message: e.message || '启动自动安装失败' };
+    }
+  });
+}
+
+function mainPidForUpdater() {
+  return process.pid;
 }
 
 function ensureLogFile() {
   if (logFile) return logFile;
-  const dir = path.join(app.getPath('userData'), 'logs');
+  const dir = path.join(resolveDataDir(), 'logs');
   try {
     fs.mkdirSync(dir, { recursive: true });
   } catch {}
@@ -220,7 +416,10 @@ function getFreePort() {
 
 function resolveDataDir() {
   if (process.env.KG_DATA_DIR) return process.env.KG_DATA_DIR;
-  if (app.isPackaged) return path.join(app.getPath('userData'), 'data');
+  if (app.isPackaged) {
+    // 数据统一放在程序 exe 同级的 data 目录，不再写 C 盘 AppData
+    return path.join(path.dirname(app.getPath('exe')), 'data');
+  }
   return path.join(APP_ROOT, 'data');
 }
 
@@ -429,8 +628,28 @@ function setupMenu() {
   );
 }
 
+function registerGlobalShortcuts() {
+  const map = {
+    MediaPlayPause: 'toggle-play',
+    MediaNextTrack: 'next',
+    MediaPreviousTrack: 'prev',
+    MediaStop: 'toggle-play',
+  };
+  for (const [accelerator, cmd] of Object.entries(map)) {
+    try {
+      const ok = globalShortcut.register(accelerator, () => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('tray:command', cmd);
+      });
+      if (!ok) writeLog(`[electron] 全局媒体键注册失败（可能被其他程序占用）: ${accelerator}\n`);
+    } catch (e) {
+      writeLog(`[electron] 全局媒体键注册异常 ${accelerator}: ${e.message}\n`);
+    }
+  }
+}
+
 async function boot() {
   setupMenu();
+  migrateLegacyData();
   loadDesktopSettings();
   setupIpc();
 
@@ -445,6 +664,7 @@ async function boot() {
   }
   createWindow(origin);
   createTray();
+  registerGlobalShortcuts();
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -471,6 +691,7 @@ if (!gotLock) {
     quitting = true;
   });
   app.on('will-quit', () => {
+    try { globalShortcut.unregisterAll(); } catch {}
     stopServer();
   });
   app.on('window-all-closed', () => {

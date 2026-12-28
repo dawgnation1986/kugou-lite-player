@@ -8,6 +8,10 @@ interface Settings {
   theme: ThemeMode
   quality: Quality
   closeToTray: boolean
+  autoClaimVip: boolean
+  updateThreads: number
+  createdCollapsed: boolean
+  collectedCollapsed: boolean
 }
 
 export interface ToastItem {
@@ -24,7 +28,21 @@ function loadSettings(): Settings {
     theme: raw.theme === 'dark' || raw.theme === 'light' || raw.theme === 'system' ? raw.theme : 'system',
     quality: raw.quality === '320' || raw.quality === 'flac' || raw.quality === 'high' ? raw.quality : '128',
     closeToTray: raw.closeToTray !== false,
+    autoClaimVip: raw.autoClaimVip !== false,
+    updateThreads: [4, 8, 12, 16].includes(Number(raw.updateThreads)) ? Number(raw.updateThreads) : 8,
+    createdCollapsed: raw.createdCollapsed === true,
+    collectedCollapsed: raw.collectedCollapsed === true,
   }
+}
+
+function mirrorSettingsToDb(settings: Settings) {
+  try {
+    fetch('/api/local/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'ui_settings', value: settings }),
+    }).catch(() => {})
+  } catch {}
 }
 
 function desktopBridge(): any {
@@ -67,22 +85,39 @@ export const useUiStore = defineStore('ui', {
       const dark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
       document.documentElement.dataset.theme = dark ? 'dark' : 'light'
     },
+    persistSettings() {
+      writeJSON(SETTINGS_KEY, this.settings)
+      mirrorSettingsToDb(this.settings)
+    },
     setTheme(theme: ThemeMode) {
       this.settings.theme = theme
-      writeJSON(SETTINGS_KEY, this.settings)
+      this.persistSettings()
       this.applyTheme()
     },
     setQuality(quality: Quality) {
       this.settings.quality = quality
-      writeJSON(SETTINGS_KEY, this.settings)
+      this.persistSettings()
     },
     setCloseToTray(enabled: boolean) {
       this.settings.closeToTray = Boolean(enabled)
-      writeJSON(SETTINGS_KEY, this.settings)
+      this.persistSettings()
       const bridge = desktopBridge()
       if (bridge && typeof bridge.setCloseToTray === 'function') {
         bridge.setCloseToTray(Boolean(enabled)).catch(() => {})
       }
+    },
+    setAutoClaimVip(enabled: boolean) {
+      this.settings.autoClaimVip = Boolean(enabled)
+      this.persistSettings()
+    },
+    setUpdateThreads(threads: number) {
+      this.settings.updateThreads = [4, 8, 12, 16].includes(Number(threads)) ? Number(threads) : 8
+      this.persistSettings()
+    },
+    setPlaylistGroupCollapsed(group: 'created' | 'collected', collapsed: boolean) {
+      if (group === 'created') this.settings.createdCollapsed = Boolean(collapsed)
+      else this.settings.collectedCollapsed = Boolean(collapsed)
+      this.persistSettings()
     },
     applyDesktopCloseToTray(enabled: boolean) {
       if (this.settings.closeToTray === Boolean(enabled)) return

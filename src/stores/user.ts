@@ -1,5 +1,13 @@
 import { defineStore } from 'pinia'
 import { api, type MeProfileData, type Playlist, type SessionInfo, type Track, type UserProfile } from '@/api'
+import { useUiStore } from '@/stores/ui'
+import { readJSON, writeJSON } from '@/utils/storage'
+
+const VIP_AUTO_CLAIM_KEY = 'kg.vipAutoClaim.v1'
+
+function beijingDay(): string {
+  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
+}
 
 export const useUserStore = defineStore('user', {
   state: () => ({
@@ -24,6 +32,8 @@ export const useUserStore = defineStore('user', {
     me: null as MeProfileData | null,
     meLoading: false,
     meError: '',
+    vipAutoClaim: readJSON<{ uid: string; day: string; ok: boolean; message: string; at: number } | null>(VIP_AUTO_CLAIM_KEY, null),
+    vipClaiming: false,
   }),
   getters: {
     likePlaylist(state): Playlist | null {
@@ -91,6 +101,7 @@ export const useUserStore = defineStore('user', {
           this.loadPlaylists()
           this.loadLikes()
           this.loadMe()
+          this.maybeAutoClaimVip()
         }
       } catch {
         this.loaded = true
@@ -104,6 +115,7 @@ export const useUserStore = defineStore('user', {
           this.loadPlaylists(true)
           this.loadLikes(true)
           this.loadMe(true)
+          this.maybeAutoClaimVip()
         }
       } catch {}
     },
@@ -239,6 +251,50 @@ export const useUserStore = defineStore('user', {
       } finally {
         this.meLoading = false
       }
+      this.maybeAutoClaimVip()
+    },
+    async maybeAutoClaimVip(force = false) {
+      const ui = useUiStore()
+      if (!this.loggedIn || !this.user?.userid) return
+      if (!ui.settings.autoClaimVip && !force) return
+      const uid = String(this.user.userid)
+      const day = beijingDay()
+      const prev = readJSON<{ uid: string; day: string; ok: boolean; message: string; at: number } | null>(VIP_AUTO_CLAIM_KEY, null)
+      if (prev && prev.uid === uid && prev.day === day) {
+        this.vipAutoClaim = prev
+        if (!force) return
+      }
+      if (this.vipClaiming) return
+      this.vipClaiming = true
+      try {
+        const r = await api.claimVip()
+        const rec = { uid, day: r.day || day, ok: Boolean(r.ok), message: r.message || (r.ok ? '已领取今日概念版 VIP' : '领取失败'), at: Date.now() }
+        writeJSON(VIP_AUTO_CLAIM_KEY, rec)
+        this.vipAutoClaim = rec
+        if (r.ok) {
+          ui.toast('已自动领取今日概念版 VIP', 'success', 3000)
+          this.loadMe(true)
+        }
+      } catch (e: any) {
+        const rec = { uid, day, ok: false, message: e?.message || '自动领取失败', at: Date.now() }
+        writeJSON(VIP_AUTO_CLAIM_KEY, rec)
+        this.vipAutoClaim = rec
+      } finally {
+        this.vipClaiming = false
+      }
+    },
+    async renamePlaylist(listid: string, name: string) {
+      const r = await api.renamePlaylist(listid, name)
+      if (r.ok) {
+        const p = this.playlists.find((x) => String(x.listid || x.id) === String(listid))
+        if (p && r.name) p.name = r.name
+      }
+      return r
+    },
+    async deletePlaylist(listid: string, type: 0 | 1) {
+      const r = await api.deletePlaylist(listid, type)
+      if (r.ok) this.playlists = this.playlists.filter((x) => String(x.listid || x.id) !== String(listid))
+      return r
     },
     async logout() {
       try {

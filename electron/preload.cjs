@@ -34,4 +34,8 @@ contextBridge.exposeInMainWorld('kgDesktop', {
   },
   hideToTray: () => ipcRenderer.send('window:hide-to-tray'),
   showWindow: () => ipcRenderer.send('window:show'),
+  pickFolder: () => ipcRenderer.invoke('local:pick-folder'),
+  setMiniMode: (enabled) => ipcRenderer.invoke('window:set-mini', Boolean(enabled)),
+  getMemoryInfo: () => ipcRenderer.invoke('app:get-memory-info'),
+  installUpdate: (payload) => ipcRenderer.invoke('update:install', payload && typeof payload === 'object' ? payload : {}),
 });

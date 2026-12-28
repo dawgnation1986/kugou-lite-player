@@ -194,6 +194,13 @@ function onWindowKeydown(e: KeyboardEvent) {
 
 async function loadLyrics(t: Track) {
   const token = ++loadToken
+  if (t.source === 'local') {
+    lyricsRaw.value = ''
+    lyricsState.value = 'none'
+    lyricsMessage.value = '本地歌曲暂时不加载在线歌词'
+    lineEls.value = []
+    return
+  }
   lyricsState.value = 'loading'
   lyricsMessage.value = ''
   lyricsRaw.value = ''
@@ -349,6 +356,11 @@ function closeMore() {
 function openPlaylistModal() {
   const t = track.value
   if (!t) return
+  if (t.source === 'local') {
+    ui.toast('本地歌曲不支持添加到酷狗歌单', 'info', 2200)
+    moreOpen.value = false
+    return
+  }
   if (!user.loggedIn) {
     ui.toast('请先登录酷狗账号，再添加到歌单', 'info')
     router.push({ name: 'login', query: { redirect: '/player' } })
@@ -370,6 +382,10 @@ async function loadCollectCount(t: Track | null) {
 async function onLike() {
   const t = track.value
   if (!t) return
+  if (t.source === 'local') {
+    ui.toast('本地歌曲不支持同步到酷狗红心', 'info', 2000)
+    return
+  }
   if (!user.loggedIn) {
     ui.toast('请先登录酷狗账号，再喜欢歌曲', 'info')
     router.push({ name: 'login', query: { redirect: '/player' } })
@@ -394,6 +410,10 @@ function goArtistPage() {
   const t = track.value
   if (!t) return
   moreOpen.value = false
+  if (t.source === 'local') {
+    ui.toast('本地歌曲没有酷狗歌手页', 'info', 1800)
+    return
+  }
   if (t.artistId) router.push({ name: 'artist', params: { id: t.artistId }, query: { name: t.artist } })
   else router.push({ name: 'search', query: { q: t.artist, type: 'singer' } })
 }
@@ -402,6 +422,10 @@ function goAlbumPage() {
   const t = track.value
   if (!t) return
   moreOpen.value = false
+  if (t.source === 'local') {
+    ui.toast('本地歌曲没有酷狗专辑页', 'info', 1800)
+    return
+  }
   if (t.albumId) router.push({ name: 'album', params: { id: t.albumId }, query: { name: t.album, artist: t.artist, cover: t.cover } })
   else if (t.album) router.push({ name: 'search', query: { q: t.album, type: 'album' } })
 }
@@ -599,12 +623,12 @@ onBeforeUnmount(() => {
               <span v-if="track.vip" class="badge-vip">VIP</span>
             </div>
             <p class="pv-artist">
-              <RouterLink v-if="track.artistId" class="pv-link selectable" :to="{ name: 'artist', params: { id: track.artistId }, query: { name: track.artist } }" :title="`查看歌手：${track.artist}`">{{ track.artist }}</RouterLink>
+              <RouterLink v-if="track.artistId && track.source !== 'local'" class="pv-link selectable" :to="{ name: 'artist', params: { id: track.artistId }, query: { name: track.artist } }" :title="`查看歌手：${track.artist}`">{{ track.artist }}</RouterLink>
               <span v-else class="selectable">{{ track.artist }}</span>
             </p>
             <p v-if="track.album" class="pv-album" :title="track.album">
               <RouterLink
-                v-if="track.albumId"
+                v-if="track.albumId && track.source !== 'local'"
                 class="pv-link selectable"
                 :to="{ name: 'album', params: { id: track.albumId }, query: { name: track.album, artist: track.artist, cover: track.cover } }"
               >{{ track.album }}</RouterLink>

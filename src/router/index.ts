@@ -15,6 +15,9 @@ import PlayerView from '@/views/PlayerView.vue'
 import SettingsView from '@/views/SettingsView.vue'
 import LoginView from '@/views/LoginView.vue'
 import ProfileView from '@/views/ProfileView.vue'
+import LocalView from '@/views/LocalView.vue'
+import StatsView from '@/views/StatsView.vue'
+import MiniView from '@/views/MiniView.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -32,6 +35,9 @@ const router = createRouter({
     { path: '/library', name: 'library', component: LibraryView, meta: { title: '我的歌单' } },
     { path: '/history', name: 'history', component: HistoryView, meta: { title: '最近播放' } },
     { path: '/profile', name: 'profile', component: ProfileView, meta: { title: '个人主页' } },
+    { path: '/local', name: 'local', component: LocalView, meta: { title: '本地音乐' } },
+    { path: '/stats', name: 'stats', component: StatsView, meta: { title: '听歌统计' } },
+    { path: '/mini', name: 'mini', component: MiniView, meta: { title: '迷你播放器', standalone: true } },
     { path: '/player', name: 'player', component: PlayerView, meta: { title: '正在播放', immersive: true } },
     { path: '/settings', name: 'settings', component: SettingsView, meta: { title: '设置' } },
     { path: '/login', name: 'login', component: LoginView, meta: { title: '登录', standalone: true } },

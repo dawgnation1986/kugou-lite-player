@@ -9,6 +9,7 @@
  */
 
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const path = require('node:path');
 const net = require('node:net');
 const crypto = require('node:crypto');
@@ -16,6 +17,8 @@ const { spawn } = require('node:child_process');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const express = require('express');
+const AdmZip = require('adm-zip');
+const localDb = require('./db.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const API_DIR = path.join(__dirname, 'kugou-api');
@@ -24,11 +27,12 @@ const DATA_DIR = process.env.KG_DATA_DIR || path.join(ROOT, 'data');
 const PORT = Number(process.env.PORT || 5088);
 const HOST = '127.0.0.1';
 const API_VERSION = '1.6.3';
-const APP_VERSION = (() => { try { return require('../package.json').version || '1.3.0'; } catch { return '1.3.0'; } })();
+const APP_VERSION = (() => { try { return require('../package.json').version || '1.4.0'; } catch { return '1.4.0'; } })();
 const UPDATE_REPO = process.env.KG_UPDATE_REPO || 'dawgnation1986/kugou-lite-player';
 const SESSION_FILE = path.join(DATA_DIR, 'session.json');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
+localDb.init(DATA_DIR);
 
 const QUALITY_CHAIN = ['128', '320', 'flac', 'high'];
 const QUALITY_LABEL = { 128: '标准', 320: '高品', flac: 'FLAC', high: 'Hi-Res' };
@@ -37,6 +41,7 @@ const AUTH_COOKIE_KEYS = ['token', 'userid', 't1', 'vip_type', 'vip_token'];
 let shuttingDown = false;
 let apiPort = 0;
 let apiProc = null;
+let apiService = null;
 let apiReady = false;
 let apiStarting = null;
 let apiFailures = 0;
@@ -54,21 +59,32 @@ function randomDev() {
   return Array.from({ length: 10 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
 }
 
+function normalizeSession(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  return {
+    guid: r.guid || crypto.randomUUID(),
+    dev: r.dev || randomDev(),
+    dfid: r.dfid || '',
+    token: r.token || '',
+    userid: r.userid ? String(r.userid) : '',
+    cookies: r.cookies && typeof r.cookies === 'object' ? r.cookies : {},
+    profile: r.profile || null,
+  };
+}
+
 function loadSession() {
+  let raw = null;
   try {
-    const raw = JSON.parse(fs.readFileSync(SESSION_FILE, 'utf8'));
-    return {
-      guid: raw.guid || crypto.randomUUID(),
-      dev: raw.dev || randomDev(),
-      dfid: raw.dfid || '',
-      token: raw.token || '',
-      userid: raw.userid ? String(raw.userid) : '',
-      cookies: raw.cookies && typeof raw.cookies === 'object' ? raw.cookies : {},
-      profile: raw.profile || null,
-    };
-  } catch {
-    return { guid: crypto.randomUUID(), dev: randomDev(), dfid: '', token: '', userid: '', cookies: {}, profile: null };
+    raw = JSON.parse(fs.readFileSync(SESSION_FILE, 'utf8'));
+  } catch {}
+  // data/session.json 不存在时，从 SQLite 本地账户恢复上次登录态
+  if (!raw || !raw.guid) {
+    try {
+      const fromDb = localDb.getCurrentAccountSession();
+      if (fromDb && typeof fromDb === 'object') raw = fromDb;
+    } catch {}
   }
+  return normalizeSession(raw);
 }
 
 let session = loadSession();
@@ -86,20 +102,25 @@ function saveSessionNow() {
   } catch (e) {
     logErr('保存会话失败:', e.message);
   }
+  // 同步写入 SQLite 本地账户表（登录态 + 资料摘要）
+  try {
+    if (isLoggedIn()) localDb.saveAccount(session);
+    else localDb.clearCurrentAccount();
+  } catch (e) {
+    logErr('写入本地账户数据库失败:', e.message);
+  }
 }
 function scheduleSave() {
   if (saveTimer) return;
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    try {
-      const tmp = SESSION_FILE + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(session, null, 2));
-      fs.renameSync(tmp, SESSION_FILE);
-    } catch (e) {
-      logErr('保存会话失败:', e.message);
-    }
+    saveSessionNow();
   }, 150);
 }
+
+try {
+  if (session.token && session.userid && session.userid !== '0') localDb.saveAccount(session);
+} catch {}
 
 function isLoggedIn() {
   return Boolean(session.token && session.userid && session.userid !== '0');
@@ -265,66 +286,94 @@ async function kgRaw(apiPath, { method = 'GET', query, body, timeout = 20000, fr
 }
 
 async function launchApi() {
-  if (apiReady && apiProc) return;
+  if (apiReady && (apiProc || apiService)) return;
   if (apiStarting) return apiStarting;
   apiStarting = (async () => {
     lastApiError = '';
     const port = await getFreePort();
-    const env = {
-      ...process.env,
-      PORT: String(port),
-      HOST: '127.0.0.1',
-      platform: 'lite',
-      KUGOU_API_GUID: session.guid,
-      KUGOU_API_DEV: session.dev,
-      NODE_ENV: 'production',
-    };
-    delete env.KG_DATA_DIR;
-    delete env.PORT_WEB;
-    if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
-    const proc = spawn(process.execPath, [path.join(API_DIR, 'app.js')], {
-      cwd: API_DIR,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    apiProc = proc;
     const startedAt = Date.now();
-    proc.stdout.on('data', (d) => {
-      const s = String(d).trim();
-      if (s && process.env.KG_VERBOSE) log('[kgapi]', s);
-    });
-    proc.stderr.on('data', (d) => {
-      const s = String(d).trim();
-      if (s) logErr('[kgapi]', s.slice(0, 600));
-    });
-    proc.on('error', (e) => {
-      lastApiError = e.message;
-      logErr('无法启动 KuGouMusicApi 子进程:', e.message);
-    });
-    proc.on('exit', (code, signal) => {
-      if (apiProc === proc) {
-        apiProc = null;
-        apiReady = false;
-        apiPort = 0;
-      }
-      if (shuttingDown) return;
-      const lived = Date.now() - startedAt;
-      if (lived > 60000 && code !== 0) apiFailures = 0;
-      apiFailures += 1;
-      logErr(`KuGouMusicApi 退出 (code=${code}, signal=${signal})，${apiFailures <= 8 ? '即将自动重启' : '已达重启上限'}`);
-      if (apiFailures <= 8) {
-        setTimeout(() => {
-          launchApi().catch((e) => logErr('重启 KuGouMusicApi 失败:', e.message));
-        }, 500);
-      }
-    });
-    await waitForPort(port, 30000);
-    if (apiProc !== proc) throw new Error('KuGouMusicApi 进程启动后立即退出');
+    const prevEnv = { PORT: process.env.PORT, HOST: process.env.HOST };
+    const prevPlatform = process.env.platform;
+    // 优先在同一个进程里启动 KuGouMusicApi，省掉一个完整的 Node 子进程（约 80-110MB 内存）
+    let inProc = false;
+    try {
+      process.env.PORT = String(port);
+      process.env.HOST = '127.0.0.1';
+      process.env.platform = 'lite';
+      process.env.KUGOU_API_GUID = session.guid;
+      process.env.KUGOU_API_DEV = session.dev;
+      process.env.KUGOU_API_QUIET = '1';
+      const apiMod = require(path.join(API_DIR, 'server.js'));
+      const svc = await apiMod.startService();
+      await waitForPort(port, 30000);
+      apiService = svc;
+      inProc = true;
+      if (prevEnv.PORT === undefined) delete process.env.PORT; else process.env.PORT = prevEnv.PORT;
+      if (prevEnv.HOST === undefined) delete process.env.HOST; else process.env.HOST = prevEnv.HOST;
+    } catch (e) {
+      apiService = null;
+      if (prevEnv.PORT === undefined) delete process.env.PORT; else process.env.PORT = prevEnv.PORT;
+      if (prevEnv.HOST === undefined) delete process.env.HOST; else process.env.HOST = prevEnv.HOST;
+      if (prevPlatform === undefined) delete process.env.platform; else process.env.platform = prevPlatform;
+      logErr('KuGouMusicApi 进程内启动失败，回退子进程:', (e && e.message) || e);
+    }
+    if (!inProc) {
+      const env = {
+        ...process.env,
+        PORT: String(port),
+        HOST: '127.0.0.1',
+        platform: 'lite',
+        KUGOU_API_GUID: session.guid,
+        KUGOU_API_DEV: session.dev,
+        KUGOU_API_QUIET: '1',
+        NODE_ENV: 'production',
+      };
+      delete env.KG_DATA_DIR;
+      delete env.PORT_WEB;
+      if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
+      const proc = spawn(process.execPath, [path.join(API_DIR, 'app.js')], {
+        cwd: API_DIR,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      apiProc = proc;
+      proc.stdout.on('data', (d) => {
+        const s = String(d).trim();
+        if (s && process.env.KG_VERBOSE) log('[kgapi]', s);
+      });
+      proc.stderr.on('data', (d) => {
+        const s = String(d).trim();
+        if (s) logErr('[kgapi]', s.slice(0, 600));
+      });
+      proc.on('error', (e) => {
+        lastApiError = e.message;
+        logErr('无法启动 KuGouMusicApi 子进程:', e.message);
+      });
+      proc.on('exit', (code, signal) => {
+        if (apiProc === proc) {
+          apiProc = null;
+          apiReady = false;
+          apiPort = 0;
+        }
+        if (shuttingDown) return;
+        const lived = Date.now() - startedAt;
+        if (lived > 60000 && code !== 0) apiFailures = 0;
+        apiFailures += 1;
+        logErr(`KuGouMusicApi 退出 (code=${code}, signal=${signal})，${apiFailures <= 8 ? '即将自动重启' : '已达重启上限'}`);
+        if (apiFailures <= 8) {
+          setTimeout(() => {
+            launchApi().catch((e) => logErr('重启 KuGouMusicApi 失败:', e.message));
+          }, 500);
+        }
+      });
+      await waitForPort(port, 30000);
+      if (apiProc !== proc) throw new Error('KuGouMusicApi 进程启动后立即退出');
+    }
     apiPort = port;
     apiReady = true;
     apiFailures = 0;
-    log(`KuGouMusicApi 已就绪 127.0.0.1:${port}（platform=lite，接口版本 ${API_VERSION}）`);
+    log(`KuGouMusicApi 已就绪 127.0.0.1:${port}（platform=lite，接口版本 ${API_VERSION}，${inProc ? '进程内模式' : '独立子进程'}）`);
     try {
       const { body } = await kgRaw('/register/dev', { fresh: true });
       if (body && body.data && body.data.dfid) {
@@ -348,7 +397,7 @@ async function launchApi() {
 }
 
 async function ensureApi() {
-  if (apiReady && apiProc) return;
+  if (apiReady && (apiProc || apiService)) return;
   if (apiStarting) {
     await apiStarting;
     if (apiReady) return;
@@ -1084,6 +1133,297 @@ app.get('/api/albums/:id', wrap(async (req, res) => {
   res.json({ ok: true, album, tracks, page, pagesize, total, hasMore: page * pagesize < total });
 }));
 
+// ---- 歌单管理：重命名 / 删除（自建）· 取消收藏 / 移除歌曲 ----
+
+async function fetchRawPlaylistInfo(listid) {
+  const { body } = await kgRaw('/user/playlist', { query: { page: 1, pagesize: 100 }, fresh: true });
+  if (!body || body.status !== 1) return { ok: false, body };
+  const info = (body.data && (body.data.info || body.data.lists)) || [];
+  const raw = (Array.isArray(info) ? info : []).find((p) => String(p.listid ?? p.specialid ?? '') === String(listid));
+  const totalVer = Number((body.data && (body.data.total_ver ?? body.data.totalver)) ?? (raw && raw.total_ver) ?? 0) || 0;
+  return { ok: true, raw, totalVer, body };
+}
+
+app.post('/api/me/playlists/rename', wrap(async (req, res) => {
+  if (!isLoggedIn()) return bad(res, 401, 'NOT_LOGGED_IN', '请先登录酷狗账号');
+  await ensureApi();
+  const listid = String((req.body && req.body.listid) || '').trim();
+  const name = String((req.body && req.body.name) || '').trim().slice(0, 40);
+  if (!listid) return bad(res, 400, 'BAD_REQUEST', '缺少歌单 listid');
+  if (!name) return bad(res, 400, 'BAD_REQUEST', '歌单名不能为空');
+  try {
+    const meta = await fetchRawPlaylistInfo(listid);
+    if (!meta.ok) {
+      if (isLoginExpired(meta.body)) { clearAuth(); return bad(res, 401, 'LOGIN_EXPIRED', '登录已过期，请重新登录'); }
+      return res.json({ ok: false, code: 'UPSTREAM', message: errMsgOf(meta.body, '读取歌单信息失败') });
+    }
+    if (!meta.raw) return res.json({ ok: false, code: 'NOT_FOUND', message: '没有找到这个歌单，可能已在酷狗客户端里删除' });
+    if (String(meta.raw.specialname || meta.raw.name || '') === '我喜欢') {
+      return res.json({ ok: false, code: 'FORBIDDEN', message: '「我喜欢」歌单不能改名' });
+    }
+    const intro = String(meta.raw.intro || '');
+    const tags = Array.isArray(meta.raw.musiclib_tags)
+      ? meta.raw.musiclib_tags.map((t) => (t && t.tag_name) || '').filter(Boolean).join(',')
+      : Array.isArray(meta.raw.tags)
+        ? meta.raw.tags.map((t) => (typeof t === 'string' ? t : (t && t.tag_name) || '')).filter(Boolean).join(',')
+        : String(meta.raw.tags || '');
+    const sort = Number(meta.raw.sort ?? 0) || 0;
+    const { body } = await kgRaw('/playlist/update', { query: { listid, total_ver: meta.totalVer, type: 0, name, sort, tags, intro }, fresh: true, timeout: 25000 });
+    const ok = Boolean(body && (body.status === 1 || Number(body.errcode) === 0 || Number(body.code) === 1));
+    if (!ok) {
+      if (isLoginExpired(body)) { clearAuth(); return bad(res, 401, 'LOGIN_EXPIRED', '登录已过期，请重新登录'); }
+      return res.json({ ok: false, code: 'RENAME_FAILED', message: errMsgOf(body, '重命名失败，请稍后再试') });
+    }
+    res.json({ ok: true, listid, name, message: '歌单已重命名' });
+  } catch (e) {
+    res.json({ ok: false, code: 'RENAME_FAILED', message: e.message || '重命名失败，请稍后再试' });
+  }
+}));
+
+app.post('/api/me/playlists/delete', wrap(async (req, res) => {
+  if (!isLoggedIn()) return bad(res, 401, 'NOT_LOGGED_IN', '请先登录酷狗账号');
+  await ensureApi();
+  const listid = String((req.body && req.body.listid) || '').trim();
+  const type = Number(req.body && req.body.type) === 1 ? 1 : 0;
+  if (!listid) return bad(res, 400, 'BAD_REQUEST', '缺少歌单 listid');
+  try {
+    const meta = await fetchRawPlaylistInfo(listid);
+    if (!meta.ok) {
+      if (isLoginExpired(meta.body)) { clearAuth(); return bad(res, 401, 'LOGIN_EXPIRED', '登录已过期，请重新登录'); }
+      return res.json({ ok: false, code: 'UPSTREAM', message: errMsgOf(meta.body, '读取歌单信息失败') });
+    }
+    if (meta.raw && String(meta.raw.specialname || meta.raw.name || '') === '我喜欢') {
+      return res.json({ ok: false, code: 'FORBIDDEN', message: '「我喜欢」歌单不能删除' });
+    }
+    const q = type === 1 ? { listid } : { listid, type: 0, total_ver: meta.totalVer };
+    const pathUrl = type === 1 ? '/playlist/del' : '/playlist/del/own';
+    const { body } = await kgRaw(pathUrl, { query: q, fresh: true, timeout: 25000 });
+    const ok = Boolean(body && (body.status === 1 || Number(body.errcode) === 0 || Number(body.code) === 1));
+    if (!ok) {
+      if (isLoginExpired(body)) { clearAuth(); return bad(res, 401, 'LOGIN_EXPIRED', '登录已过期，请重新登录'); }
+      return res.json({ ok: false, code: 'DELETE_FAILED', message: errMsgOf(body, type === 1 ? '取消收藏失败，请稍后再试' : '删除歌单失败，请稍后再试') });
+    }
+    res.json({ ok: true, listid, type, message: type === 1 ? '已取消收藏' : '歌单已删除' });
+  } catch (e) {
+    res.json({ ok: false, code: 'DELETE_FAILED', message: e.message || '操作失败，请稍后再试' });
+  }
+}));
+
+app.post('/api/me/playlists/tracks/remove', wrap(async (req, res) => {
+  if (!isLoggedIn()) return bad(res, 401, 'NOT_LOGGED_IN', '请先登录酷狗账号');
+  await ensureApi();
+  const listid = String((req.body && req.body.listid) || '').trim();
+  const fileId = String((req.body && req.body.fileId) || '').trim();
+  if (!listid || !fileId) return bad(res, 400, 'BAD_REQUEST', '缺少歌单或歌曲 fileId');
+  try {
+    const { body } = await kgRaw('/playlist/tracks/del', { query: { listid, fileids: fileId }, fresh: true, timeout: 25000 });
+    const ok = Boolean(body && (body.status === 1 || Number(body.errcode) === 0));
+    if (!ok) {
+      if (isLoginExpired(body)) { clearAuth(); return bad(res, 401, 'LOGIN_EXPIRED', '登录已过期，请重新登录'); }
+      return res.json({ ok: false, code: 'REMOVE_FAILED', message: errMsgOf(body, '移出歌单失败，请稍后再试') });
+    }
+    res.json({ ok: true, message: '已移出歌单' });
+  } catch (e) {
+    res.json({ ok: false, code: 'REMOVE_FAILED', message: e.message || '移出歌单失败' });
+  }
+}));
+
+// ---- 音源本地代理（同源，供 Web Audio 均衡器使用，避免跨域静音） ----
+
+function isAllowedAudioHost(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  return h === 'kugou.com' || h.endsWith('.kugou.com') || h.endsWith('.kugou.com.cn') || h.endsWith('.kgcdn.com') || h.endsWith('.kgmusic.com') || h.endsWith('.kglh5.com');
+}
+
+app.get('/api/audio/proxy', wrap(async (req, res) => {
+  const raw = String(req.query.url || '').trim();
+  let target;
+  try {
+    target = new URL(raw);
+  } catch {
+    return bad(res, 400, 'BAD_URL', '无效的音频地址');
+  }
+  if (!/^https?:$/.test(target.protocol) || !isAllowedAudioHost(target.hostname)) {
+    return bad(res, 400, 'BAD_URL', '不支持的音频来源');
+  }
+  const ac = new AbortController();
+  let closed = false;
+  res.on('close', () => {
+    if (res.writableEnded) return;
+    closed = true;
+    try { ac.abort(); } catch {}
+  });
+  try {
+    const headers = {
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36',
+      referer: 'https://www.kugou.com/',
+      accept: '*/*',
+    };
+    if (req.headers.range) headers.range = String(req.headers.range);
+    const up = await fetch(target, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers, redirect: 'follow', signal: ac.signal });
+    if (!up.ok && up.status !== 206) {
+      if (!res.headersSent) res.status(up.status || 502).end();
+      return;
+    }
+    res.status(up.status);
+    for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag']) {
+      const v = up.headers.get(h);
+      if (v) res.setHeader(h, v);
+    }
+    if (!res.getHeader('accept-ranges')) res.setHeader('accept-ranges', 'bytes');
+    res.setHeader('cache-control', 'no-store');
+    if (req.method === 'HEAD' || !up.body) return res.end();
+    const nodeStream = Readable.fromWeb(up.body);
+    await pipeline(nodeStream, res).catch(() => {});
+  } catch (e) {
+    if (closed) return;
+    if (!res.headersSent) bad(res, 502, 'AUDIO_PROXY_FAILED', '音频代理失败，请重试');
+    else {
+      try { res.end(); } catch {}
+    }
+  }
+}));
+
+// ---- 本地账户 / 本地偏好（SQLite） ----
+
+app.get('/api/local/accounts', wrap(async (req, res) => {
+  res.json({ ok: true, accounts: localDb.listAccounts(), db: localDb.getDbInfo(), currentUid: isLoggedIn() ? String(session.userid || '') : '', appDataDir: DATA_DIR });
+}));
+
+app.delete('/api/local/accounts/:uid', wrap(async (req, res) => {
+  const uid = String(req.params.uid || '').trim();
+  if (!uid) return bad(res, 400, 'BAD_REQUEST', '缺少账号 UID');
+  if (isLoggedIn() && String(session.userid) === uid) return bad(res, 400, 'CURRENT_ACCOUNT', '当前登录中的账号不能移除');
+  const ok = localDb.removeAccount(uid);
+  res.json({ ok, message: ok ? '已移除本地账号记录' : '没有找到该本地账号记录' });
+}));
+
+app.get('/api/local/settings', wrap(async (req, res) => {
+  res.json({ ok: true, settings: localDb.getAllSettings(), db: localDb.getDbInfo() });
+}));
+
+app.post('/api/local/settings', wrap(async (req, res) => {
+  const body = req.body || {};
+  const key = String(body.key || '').trim().slice(0, 64);
+  if (!key) return bad(res, 400, 'BAD_REQUEST', '缺少设置键名');
+  const ok = localDb.setSetting(key, body.value);
+  res.json({ ok });
+}));
+
+// ---- 本地音乐库（SQLite local_tracks） ----
+
+function contentRangeFor(size, rangeHeader) {
+  const m = String(rangeHeader || '').match(/bytes=(\d*)-(\d*)/);
+  if (!m) return null;
+  let start = m[1] === '' ? null : Number(m[1]);
+  let end = m[2] === '' ? null : Number(m[2]);
+  if (start === null && end === null) return null;
+  if (start === null) {
+    start = Math.max(0, size - end);
+    end = size - 1;
+  } else if (end === null || end >= size) {
+    end = size - 1;
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) return null;
+  return { start, end };
+}
+
+const MIME_BY_EXT = {
+  '.mp3': 'audio/mpeg',
+  '.flac': 'audio/flac',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/ogg',
+};
+
+app.get('/api/local/tracks', wrap(async (req, res) => {
+  const tracks = localDb.listLocalTracks();
+  res.json({ ok: true, tracks, total: tracks.length, db: localDb.getDbInfo() });
+}));
+
+app.post('/api/local/scan', wrap(async (req, res) => {
+  const folder = String((req.body && req.body.folder) || '').trim();
+  if (!folder) return bad(res, 400, 'BAD_REQUEST', '缺少要扫描的文件夹路径');
+  const r = localDb.scanFolder(folder);
+  if (!r.ok) return res.json(r);
+  let removed = 0;
+  if (req.body && req.body.clean) removed = localDb.removeMissingLocalTracks();
+  res.json({ ...r, removed });
+}));
+
+app.delete('/api/local/tracks/:id', wrap(async (req, res) => {
+  const ok = localDb.deleteLocalTrack(req.params.id);
+  res.json({ ok, message: ok ? '已从本地曲库移除（不会删除硬盘文件）' : '没有找到这首歌' });
+}));
+
+app.get('/api/local/stream/:id', (req, res) => {
+  const t = localDb.getLocalTrack(req.params.id);
+  if (!t || !t.path || !fs.existsSync(t.path)) {
+    return bad(res, 404, 'NOT_FOUND', '本地文件不存在或已移动');
+  }
+  let stat;
+  try {
+    stat = fs.statSync(t.path);
+  } catch {
+    return bad(res, 404, 'NOT_FOUND', '无法读取本地文件');
+  }
+  const total = stat.size;
+  const mime = MIME_BY_EXT[String(t.ext || '').toLowerCase()] || 'application/octet-stream';
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'no-store');
+  const range = contentRangeFor(total, req.headers.range);
+  if (req.headers.range && !range) {
+    res.status(416);
+    res.setHeader('Content-Range', `bytes */${total}`);
+    return res.end();
+  }
+  if (range) {
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${total}`);
+    res.setHeader('Content-Length', String(range.end - range.start + 1));
+    if (req.method === 'HEAD') return res.end();
+    return pipeline(fs.createReadStream(t.path, { start: range.start, end: range.end }), res).catch(() => {});
+  }
+  res.status(200);
+  res.setHeader('Content-Length', String(total));
+  if (req.method === 'HEAD') return res.end();
+  pipeline(fs.createReadStream(t.path), res).catch(() => {});
+});
+
+// ---- 听歌统计（SQLite play_events） ----
+
+app.post('/api/stats/play', wrap(async (req, res) => {
+  const track = (req.body && req.body.track) || {};
+  if (!track.hash || !track.name) return jsonBad(res);
+  const id = localDb.recordPlay(track, isLoggedIn() ? String(session.userid || '') : '');
+  res.json({ ok: Boolean(id), id });
+}));
+
+function jsonBad(res) {
+  return res.status(400).json({ ok: false, message: '参数不完整' });
+}
+
+app.post('/api/stats/listen', wrap(async (req, res) => {
+  const id = Number(req.body && req.body.id) || 0;
+  const seconds = Number(req.body && req.body.seconds) || 0;
+  if (!id) return res.json({ ok: false });
+  const ok = localDb.updateListen(id, seconds);
+  res.json({ ok });
+}));
+
+app.get('/api/stats/overview', wrap(async (req, res) => {
+  const data = localDb.getStatsOverview();
+  res.json(data);
+}));
+
+app.delete('/api/stats', wrap(async (req, res) => {
+  const ok = localDb.clearStats();
+  res.json({ ok, message: ok ? '听歌统计已清空' : '清空失败' });
+}));
+
 // ---- 云端更新（GitHub Release，支持自动测速选线 / 手动选线 / 直连） ----
 
 const UPDATE_ROUTES = [
@@ -1095,7 +1435,7 @@ const UPDATE_ROUTES = [
   { id: 'direct', name: '直连 GitHub', kind: 'direct', prefix: '', desc: '不经过代理，适合能直接访问 GitHub 的网络' },
 ];
 
-let updateState = { status: 'idle', fileName: '', version: '', received: 0, total: 0, percent: 0, speed: 0, route: '', routeId: '', error: '', doneAt: 0, filePath: '' };
+let updateState = { status: 'idle', phase: '', fileName: '', version: '', received: 0, total: 0, percent: 0, speed: 0, route: '', routeId: '', error: '', doneAt: 0, filePath: '', threads: 0, activeThreads: 0, chunks: [], sha256: '', expectedSha256: '', verified: false, staged: false, stagingDir: '', fileCount: 0, extractError: '', startedAt: 0 };
 const UPDATE_DIR = path.join(DATA_DIR, 'updates');
 
 function routeById(id) {
@@ -1230,14 +1570,16 @@ async function resolveRelease(routeId = 'auto', opts = {}) {
   const hasUpdate = cmpVersion(latest.version, APP_VERSION) > 0;
   const assetName = `KugouLitePlayer-${latest.version}-win-x64.zip`;
   const assetUrl = latest.tag ? `https://github.com/${UPDATE_REPO}/releases/download/${encodeURIComponent(latest.tag)}/${assetName}` : '';
+  const shaMatch = String(latest.notes || '').match(/sha-?256[^0-9a-f]{0,16}([0-9a-f]{64})/i) || String(latest.notes || '').match(/\b([0-9a-f]{64})\b/i);
+  const expectedSha256 = shaMatch ? String(shaMatch[1]).toLowerCase() : '';
   const existing = assetName ? path.join(UPDATE_DIR, assetName) : '';
   if (existing && fs.existsSync(existing)) {
     try {
       const st = fs.statSync(existing);
-      return { ...base, hasUpdate, latestVersion: latest.version, tag: latest.tag, title: latest.title, assetName, assetUrl, notes: latest.notes, updated: latest.updated, htmlUrl: latest.htmlUrl || base.htmlUrl, existing: { fileName: assetName, size: st.size, path: existing } };
+      return { ...base, hasUpdate, latestVersion: latest.version, tag: latest.tag, title: latest.title, assetName, assetUrl, expectedSha256, notes: latest.notes, updated: latest.updated, htmlUrl: latest.htmlUrl || base.htmlUrl, existing: { fileName: assetName, size: st.size, path: existing, version: latest.version } };
     } catch {}
   }
-  return { ...base, hasUpdate, latestVersion: latest.version, tag: latest.tag, title: latest.title, assetName, assetUrl, notes: latest.notes, updated: latest.updated, htmlUrl: latest.htmlUrl || base.htmlUrl, existing: null };
+  return { ...base, hasUpdate, latestVersion: latest.version, tag: latest.tag, title: latest.title, assetName, assetUrl, expectedSha256, notes: latest.notes, updated: latest.updated, htmlUrl: latest.htmlUrl || base.htmlUrl, existing: null };
 }
 
 app.get('/api/update/routes', wrap(async (req, res) => {
@@ -1258,42 +1600,282 @@ app.get('/api/update/check', wrap(async (req, res) => {
   res.json(r);
 }));
 
-async function runUpdateDownload(route, assetName, assetUrl) {
+function parseContentRangeTotal(h) {
+  const m = String(h || '').match(/bytes\s+\d+-\d+\/(\d+)/i);
+  return m ? Number(m[1]) || 0 : 0;
+}
+
+function countFilesRecursive(dir) {
+  let n = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const cur = stack.pop();
+    let ents = [];
+    try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { continue; }
+    for (const ent of ents) {
+      if (ent.isDirectory()) stack.push(path.join(cur, ent.name));
+      else if (ent.isFile()) n++;
+    }
+  }
+  return n;
+}
+
+async function extractUpdatePackage(zipPath, version) {
+  const ver = String(version || 'latest').replace(/[^\w.\-]/g, '') || 'latest';
+  const stagingDir = path.join(UPDATE_DIR, 'staging', ver);
+  fs.mkdirSync(path.dirname(stagingDir), { recursive: true });
+  fs.rmSync(stagingDir, { recursive: true, force: true });
+  fs.mkdirSync(stagingDir, { recursive: true });
+  let extracted = false;
+  const tryTool = (cmd, args) => new Promise((resolve, reject) => {
+    let p;
+    try {
+      p = spawn(cmd, args, { windowsHide: true });
+    } catch (e) {
+      return reject(e);
+    }
+    let errText = '';
+    p.stderr.on('data', (d) => { if (errText.length < 400) errText += d.toString(); });
+    p.on('error', reject);
+    p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} exit ${code}: ${errText}`))));
+  });
+  if (process.platform === 'win32') {
+    // Windows 10 1803+ 自带 bsdtar，可直接解开 zip，内存占用远低于整包读入
+    try { await tryTool('tar', ['-xf', zipPath, '-C', stagingDir]); extracted = true; } catch {}
+  } else {
+    try { await tryTool('unzip', ['-q', '-o', zipPath, '-d', stagingDir]); extracted = true; } catch {}
+  }
+  if (!extracted) {
+    const zip = new AdmZip(zipPath);
+    zip.extractAllTo(stagingDir, true);
+  }
+  const top = fs.readdirSync(stagingDir);
+  const exes = top.filter((n) => /\.exe$/i.test(n));
+  if (!exes.length) throw new Error('更新包结构异常：解压后没有找到程序 exe');
+  // 兼容 zip 内多包了一层文件夹的情况
+  let appRoot = stagingDir;
+  if (exes.length === 1 && top.length === 1) {
+    const only = path.join(stagingDir, top[0]);
+    try { if (fs.statSync(only).isDirectory()) appRoot = only; } catch {}
+  }
+  const fileCount = countFilesRecursive(appRoot);
+  return { stagingDir, appRoot, exeName: exes[0], fileCount };
+}
+
+async function probeDownloadUrl(url) {
+  const res = await fetch(url, {
+    redirect: 'follow',
+    headers: { 'user-agent': 'KugouLitePlayer-Updater/1.4', range: 'bytes=0-0' },
+    signal: AbortSignal.timeout(20000),
+  });
+  const cr = res.headers.get('content-range');
+  const len = Number(res.headers.get('content-length') || 0) || 0;
+  let total = 0;
+  let supportsRange = false;
+  if (res.status === 206 && cr) {
+    total = parseContentRangeTotal(cr);
+    supportsRange = total > 0;
+  } else if (res.ok) {
+    total = len > 0 ? len : 0;
+  }
+  try { if (res.body) await res.body.cancel(); } catch {}
+  return { ok: res.ok || res.status === 206, status: res.status, total, supportsRange };
+}
+
+function cleanupDir(dir) {
+  if (!dir) return;
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+}
+
+async function runUpdateDownload(route, assetName, assetUrl, version, threadsWanted, expectedSha) {
   const targetDir = UPDATE_DIR;
   fs.mkdirSync(targetDir, { recursive: true });
   const targetPath = path.join(targetDir, assetName);
   const partPath = targetPath + '.part';
   const url = routeUrl(route, assetUrl);
   const started = Date.now();
-  updateState = { status: 'downloading', fileName: assetName, version: '', received: 0, total: 0, percent: 0, speed: 0, route: route.name, routeId: route.id, error: '', doneAt: 0, filePath: targetPath, startedAt: started };
+  const threadCount = Math.min(16, Math.max(1, Math.round(Number(threadsWanted) || 8)));
+  updateState = {
+    status: 'downloading', phase: 'probing', fileName: assetName, version: version || '', received: 0, total: 0, percent: 0, speed: 0,
+    route: route.name, routeId: route.id, error: '', doneAt: 0, filePath: targetPath, startedAt: started,
+    threads: 0, activeThreads: 0, chunks: [], sha256: '', expectedSha256: expectedSha || '', verified: false,
+    staged: false, stagingDir: '', fileCount: 0, extractError: '',
+  };
+  let tmpDir = '';
+  let speedTimer = null;
   try {
-    const res = await fetch(url, { redirect: 'follow', headers: { 'user-agent': 'KugouLitePlayer-Updater' }, signal: AbortSignal.timeout(30 * 60 * 1000) });
-    if (!res.ok || !res.body) throw new Error(`下载线路返回 HTTP ${res.status}`);
-    const total = Number(res.headers.get('content-length') || 0);
-    updateState.total = total > 0 ? total : 0;
-    const out = fs.createWriteStream(partPath);
-    let received = 0;
-    let lastTick = Date.now();
-    const nodeStream = Readable.fromWeb(res.body);
-    nodeStream.on('data', (chunk) => {
-      received += chunk.length;
-      updateState.received = received;
-      if (updateState.total > 0) updateState.percent = Math.min(100, Math.round((received / updateState.total) * 1000) / 10);
-      const now = Date.now();
-      if (now - lastTick >= 400) {
-        updateState.speed = Math.round(received / Math.max(0.2, (now - started) / 1000));
-        lastTick = now;
+    const probe = await probeDownloadUrl(url);
+    if (!probe.ok) throw new Error(`下载线路返回 HTTP ${probe.status}`);
+    let total = probe.total || 0;
+    const useRange = probe.supportsRange && total > 0;
+    updateState.total = total;
+    tmpDir = path.join(UPDATE_DIR, '.tmp-' + Date.now());
+    fs.mkdirSync(tmpDir, { recursive: true });
+    let lastBytes = 0;
+    let lastAt = Date.now();
+    speedTimer = setInterval(() => {
+      const nowT = Date.now();
+      const r = updateState.received - lastBytes;
+      const dt = (nowT - lastAt) / 1000;
+      if (dt > 0) {
+        updateState.speed = Math.max(0, Math.round(r / dt));
+        if (updateState.total > 0) updateState.percent = Math.min(100, Math.round((updateState.received / updateState.total) * 1000) / 10);
+        lastBytes = updateState.received;
+        lastAt = nowT;
       }
-    });
-    await pipeline(nodeStream, out);
+    }, 500);
+    if (useRange) {
+      const minChunk = 1.5 * 1024 * 1024;
+      const n = Math.max(1, Math.min(threadCount, Math.ceil(total / minChunk)));
+      const chunks = [];
+      const baseSize = Math.floor(total / n);
+      for (let i = 0; i < n; i++) {
+        const start = i * baseSize;
+        const end = i === n - 1 ? total - 1 : start + baseSize - 1;
+        chunks.push({ index: i, start, end, total: end - start + 1, received: 0, done: false, file: path.join(tmpDir, `chunk-${i}.part`) });
+      }
+      updateState.phase = 'downloading';
+      updateState.threads = n;
+      updateState.activeThreads = n;
+      updateState.chunks = chunks.map((c) => ({ index: c.index, total: c.total, received: 0, done: false }));
+      const updateTotals = () => {
+        let rec = 0;
+        let active = 0;
+        for (const c of chunks) {
+          rec += c.received;
+          if (!c.done) active++;
+        }
+        updateState.received = rec;
+        updateState.activeThreads = active;
+        updateState.chunks = chunks.map((c) => ({ index: c.index, total: c.total, received: c.received, done: c.done }));
+      };
+      await Promise.all(chunks.map((c) => (async () => {
+        let attempt = 0;
+        while (!c.done) {
+          attempt++;
+          let fh = null;
+          try {
+            const from = c.start + c.received;
+            if (from > c.end) { c.done = true; break; }
+            fh = await fsp.open(c.file, 'a');
+            const res = await fetch(url, {
+              redirect: 'follow',
+              headers: { 'user-agent': 'KugouLitePlayer-Updater/1.4', range: `bytes=${from}-${c.end}` },
+              signal: AbortSignal.timeout(30 * 60 * 1000),
+            });
+            if (!(res.ok || res.status === 206) || !res.body) throw new Error(`HTTP ${res.status}`);
+            // 即使线路忽略了 Range 返回 200，只取从 from 开始的数据也会错位，必须严格 206
+            if (res.status !== 206) throw new Error('线路未按 Range 返回分片（HTTP ' + res.status + '）');
+            const reader = res.body.getReader();
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (!value || !value.length) continue;
+              await fh.write(value);
+              c.received += value.length;
+              updateTotals();
+            }
+            if (c.start + c.received > c.end) { c.done = true; break; }
+            throw new Error('分片未下载完整');
+          } catch (e) {
+            if (attempt >= 4) throw new Error(`分片 ${c.index + 1}/${chunks.length} 下载失败：${(e && e.message) || e}`);
+            await new Promise((r) => setTimeout(r, 600 * attempt));
+          } finally {
+            try { if (fh) await fh.close(); } catch {}
+          }
+        }
+        updateTotals();
+      })()));
+      updateState.phase = 'merging';
+      const out = fs.createWriteStream(partPath);
+      try {
+        for (const c of chunks) {
+          const rs = fs.createReadStream(c.file);
+          await new Promise((resolve, reject) => {
+            rs.on('error', reject);
+            rs.on('end', resolve);
+            rs.on('data', (buf) => {
+              if (!out.write(buf)) {
+                rs.pause();
+                out.once('drain', () => rs.resume());
+              }
+            });
+          });
+        }
+      } finally {
+        await new Promise((resolve) => { out.end(resolve); });
+      }
+      const st = fs.statSync(partPath);
+      if (total && st.size !== total) throw new Error(`合并后大小不一致（${st.size}/${total}）`);
+    } else {
+      updateState.phase = 'downloading';
+      updateState.threads = 1;
+      updateState.activeThreads = 1;
+      updateState.chunks = [{ index: 0, total: total || 0, received: 0, done: false }];
+      let attempt = 0;
+      let lastErr = null;
+      for (attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const res = await fetch(url, { redirect: 'follow', headers: { 'user-agent': 'KugouLitePlayer-Updater/1.4' }, signal: AbortSignal.timeout(30 * 60 * 1000) });
+          if (!res.ok || !res.body) throw new Error(`下载线路返回 HTTP ${res.status}`);
+          const totalLen = Number(res.headers.get('content-length') || 0) || total;
+          updateState.total = totalLen || 0;
+          const out = fs.createWriteStream(partPath, { flags: 'w' });
+          const nodeStream = Readable.fromWeb(res.body);
+          let received = 0;
+          nodeStream.on('data', (chunk) => {
+            received += chunk.length;
+            updateState.received = received;
+            updateState.chunks[0].received = received;
+            if (updateState.total > 0) updateState.percent = Math.min(100, Math.round((received / updateState.total) * 1000) / 10);
+          });
+          await pipeline(nodeStream, out);
+          updateState.chunks[0].done = true;
+          updateState.activeThreads = 0;
+          lastErr = null;
+          break;
+        } catch (e) {
+          lastErr = e;
+          try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
+          if (attempt < 3) await new Promise((r) => setTimeout(r, 800 * attempt));
+        }
+      }
+      if (lastErr) throw lastErr;
+    }
+    if (speedTimer) { clearInterval(speedTimer); speedTimer = null; }
     const st = fs.statSync(partPath);
     if (st.size < 1024 * 1024) throw new Error('下载的文件异常（体积过小）');
+    updateState.phase = 'verifying';
+    const actualSha = localDb.hashFile(partPath);
+    updateState.sha256 = actualSha;
+    if (expectedSha && actualSha && actualSha.toLowerCase() !== String(expectedSha).toLowerCase()) {
+      throw new Error('更新包 SHA-256 校验失败，文件可能不完整，请重试或换线路');
+    }
+    updateState.verified = Boolean(expectedSha && actualSha && actualSha.toLowerCase() === String(expectedSha).toLowerCase());
     fs.renameSync(partPath, targetPath);
-    updateState = { ...updateState, status: 'done', received: st.size, total: st.size || updateState.total, percent: 100, speed: Math.round(st.size / Math.max(0.2, (Date.now() - started) / 1000)), doneAt: Date.now(), filePath: targetPath, error: '' };
-    log(`更新包下载完成: ${assetName} (${st.size} bytes)`);
+    cleanupDir(tmpDir);
+    tmpDir = '';
+    const elapsed = Math.max(0.2, (Date.now() - started) / 1000);
+    updateState = {
+      ...updateState, status: 'done', phase: 'extracting', received: st.size, total: st.size, percent: 100,
+      speed: Math.round(st.size / elapsed), doneAt: Date.now(), filePath: targetPath, activeThreads: 0, error: '',
+      chunks: updateState.chunks.map((c) => ({ ...c, received: c.total || c.received, done: true })),
+    };
+    log(`更新包下载完成: ${assetName}（${st.size} bytes，${updateState.threads} 线程，sha256=${actualSha.slice(0, 12)}…）`);
+    try {
+      const staged = await extractUpdatePackage(targetPath, version);
+      updateState = { ...updateState, phase: 'ready', staged: true, stagingDir: staged.stagingDir, appRoot: staged.appRoot, fileCount: staged.fileCount, extractError: '' };
+      log(`更新包已自动解压到: ${staged.stagingDir}（${staged.fileCount} 个文件）`);
+    } catch (e) {
+      updateState = { ...updateState, phase: 'download-only', staged: false, extractError: (e && e.message) || '解压更新包失败' };
+      logErr('更新包解压失败:', e.message);
+    }
   } catch (e) {
+    if (speedTimer) clearInterval(speedTimer);
     try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
-    updateState = { ...updateState, status: 'error', error: (e && e.message) || '下载失败', doneAt: Date.now() };
+    cleanupDir(tmpDir);
+    updateState = { ...updateState, status: 'error', phase: 'error', error: (e && e.message) || '下载失败', doneAt: Date.now(), activeThreads: 0 };
+    logErr('更新包下载失败:', e.message);
   }
 }
 
@@ -1304,6 +1886,7 @@ app.post('/api/update/download', wrap(async (req, res) => {
   const body = req.body || {};
   const routeId = String(body.route || body.routeId || 'auto').trim() || 'auto';
   const force = Boolean(body.force);
+  const threads = Math.min(16, Math.max(1, Math.round(Number(body.threads) || 8) || 8));
   const info = await resolveRelease(routeId);
   if (!info.ok) return res.json({ ok: false, message: info.message, routes: info.routes || [] });
   if (!info.assetName || !info.assetUrl) {
@@ -1316,20 +1899,65 @@ app.post('/api/update/download', wrap(async (req, res) => {
     try {
       const st = fs.statSync(targetPath);
       if (st.size > 1024 * 1024) {
-        updateState = { status: 'done', fileName: info.assetName, version: info.latestVersion, received: st.size, total: st.size, percent: 100, speed: 0, route: info.route.name, routeId: info.route.id, error: '', doneAt: Date.now(), filePath: targetPath, cached: true };
-        return res.json({ ok: true, state: updateState, version: info.latestVersion, route: info.route });
+        updateState = { status: 'done', phase: 'extracting', fileName: info.assetName, version: info.latestVersion, received: st.size, total: st.size, percent: 100, speed: 0, route: info.route.name, routeId: info.route.id, error: '', doneAt: Date.now(), filePath: targetPath, cached: true, threads: 0, activeThreads: 0, chunks: [], sha256: '', expectedSha256: info.expectedSha256 || '', verified: false, staged: false, stagingDir: '', fileCount: 0, extractError: '', startedAt: Date.now() };
+        // 已下载过：直接校验并解压到 staging
+        try {
+          const actualSha = localDb.hashFile(targetPath);
+          updateState.sha256 = actualSha;
+          if (info.expectedSha256 && actualSha && actualSha.toLowerCase() !== String(info.expectedSha256).toLowerCase()) {
+            updateState = { ...updateState, status: 'error', phase: 'error', error: '本地已下载的更新包 SHA-256 校验失败，请点击重新下载', verified: false };
+            return res.json({ ok: true, cached: true, state: updateState, version: info.latestVersion, route: { id: info.route.id, name: info.route.name, kind: info.route.kind } });
+          }
+          updateState.verified = Boolean(info.expectedSha256 && actualSha && actualSha.toLowerCase() === String(info.expectedSha256).toLowerCase());
+          runUpdateDownloadStageOnly(targetPath, info.latestVersion);
+        } catch (e) {
+          updateState = { ...updateState, status: 'error', phase: 'error', error: (e && e.message) || '处理已下载更新包失败' };
+        }
+        return res.json({ ok: true, cached: true, state: updateState, version: info.latestVersion, route: { id: info.route.id, name: info.route.name, kind: info.route.kind } });
       }
     } catch {}
   }
   const route = routeById(info.route.id);
   if (!route) return res.json({ ok: false, message: '下载线路无效' });
-  updateState = { status: 'downloading', fileName: info.assetName, version: info.latestVersion, received: 0, total: 0, percent: 0, speed: 0, route: route.name, routeId: route.id, error: '', doneAt: 0, filePath: targetPath, startedAt: Date.now() };
-  runUpdateDownload(route, info.assetName, info.assetUrl);
-  res.json({ ok: true, state: updateState, version: info.latestVersion, route: { id: route.id, name: route.name, kind: route.kind } });
+  runUpdateDownload(route, info.assetName, info.assetUrl, info.latestVersion, threads, info.expectedSha256 || '');
+  res.json({ ok: true, state: updateState, version: info.latestVersion, route: { id: route.id, name: route.name, kind: route.kind }, threads });
 }));
+
+async function runUpdateDownloadStageOnly(zipPath, version) {
+  updateState = { ...updateState, phase: 'extracting', status: 'done', error: '' };
+  try {
+    const staged = await extractUpdatePackage(zipPath, version);
+    updateState = { ...updateState, phase: 'ready', staged: true, stagingDir: staged.stagingDir, appRoot: staged.appRoot, fileCount: staged.fileCount, extractError: '' };
+  } catch (e) {
+    updateState = { ...updateState, phase: 'download-only', staged: false, extractError: (e && e.message) || '解压更新包失败' };
+  }
+}
 
 app.get('/api/update/download/status', wrap(async (req, res) => {
   res.json({ ok: true, state: updateState });
+}));
+
+app.post('/api/update/prepare', wrap(async (req, res) => {
+  if (updateState.status === 'downloading') return res.json({ ok: false, code: 'BUSY', message: '更新包还在下载中' });
+  const zipPath = updateState.filePath;
+  if (!zipPath || !fs.existsSync(zipPath)) return res.json({ ok: false, message: '还没有下载好的更新包' });
+  const version = (req.body && req.body.version) || updateState.version || '';
+  try {
+    const actualSha = localDb.hashFile(zipPath);
+    updateState.sha256 = actualSha;
+    const expected = updateState.expectedSha256 || '';
+    if (expected && actualSha && actualSha.toLowerCase() !== String(expected).toLowerCase()) {
+      updateState = { ...updateState, status: 'error', phase: 'error', error: '更新包 SHA-256 校验失败，请重新下载', verified: false, staged: false };
+      return res.json({ ok: false, message: updateState.error, state: updateState });
+    }
+    updateState.verified = Boolean(expected && actualSha && actualSha.toLowerCase() === String(expected).toLowerCase());
+    const staged = await extractUpdatePackage(zipPath, version);
+    updateState = { ...updateState, status: 'done', phase: 'ready', staged: true, stagingDir: staged.stagingDir, appRoot: staged.appRoot, fileCount: staged.fileCount, extractError: '', error: '' };
+    res.json({ ok: true, state: updateState });
+  } catch (e) {
+    updateState = { ...updateState, phase: 'download-only', staged: false, extractError: (e && e.message) || '解压更新包失败' };
+    res.json({ ok: false, message: (e && e.message) || '解压更新包失败', state: updateState });
+  }
 }));
 
 app.post('/api/update/open-folder', wrap(async (req, res) => {
@@ -2276,6 +2904,11 @@ function shutdown(signal) {
   if (apiProc) {
     try {
       apiProc.kill();
+    } catch {}
+  }
+  if (apiService && apiService.service) {
+    try {
+      apiService.service.close();
     } catch {}
   }
   setTimeout(() => process.exit(0), 300).unref();

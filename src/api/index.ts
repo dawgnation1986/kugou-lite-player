@@ -12,6 +12,9 @@ export interface Track {
   privilege: number | null
   mixId: string
   fileId?: string
+  source?: 'kugou' | 'local'
+  localId?: number | string
+  filePath?: string
 }
 
 export interface Playlist {
@@ -151,11 +154,13 @@ export interface UpdateRelease {
   downloadPage?: string
   route?: { id: string; name: string; kind: string }
   routes?: UpdateProbe[]
-  existing?: { fileName: string; size: number; path: string } | null
+  expectedSha256?: string
+  existing?: { fileName: string; size: number; path: string; version?: string } | null
 }
 
 export interface UpdateDownloadState {
   status: 'idle' | 'downloading' | 'done' | 'error'
+  phase?: string
   fileName: string
   version: string
   received: number
@@ -168,6 +173,18 @@ export interface UpdateDownloadState {
   doneAt: number
   filePath?: string
   cached?: boolean
+  threads?: number
+  activeThreads?: number
+  chunks?: Array<{ index: number; total: number; received: number; done: boolean }>
+  sha256?: string
+  expectedSha256?: string
+  verified?: boolean
+  staged?: boolean
+  stagingDir?: string
+  appRoot?: string
+  fileCount?: number
+  extractError?: string
+  startedAt?: number
 }
 
 export interface SongUrlResult {
@@ -431,11 +448,128 @@ export const api = {
   updateRoutes: () => request<{ ok: boolean; repo: string; currentVersion: string; routes: UpdateRoute[] }>('/update/routes'),
   updateProbe: (ids?: string[]) => request<{ ok: boolean; routes: UpdateProbe[] }>('/update/probe', { query: { ids: ids?.join(',') } }),
   updateCheck: (route = 'auto') => request<UpdateRelease>('/update/check', { query: { route } }),
-  updateDownload: (route = 'auto', force = false) =>
-    request<{ ok: boolean; message?: string; state?: UpdateDownloadState; version?: string; route?: UpdateRoute }>('/update/download', {
+  updateDownload: (route = 'auto', force = false, threads = 8) =>
+    request<{ ok: boolean; message?: string; code?: string; state?: UpdateDownloadState; version?: string; route?: UpdateRoute; cached?: boolean }>('/update/download', {
       method: 'POST',
-      body: { route, force },
+      body: { route, force, threads },
     }),
   updateStatus: () => request<{ ok: boolean; state: UpdateDownloadState }>('/update/download/status'),
+  updatePrepare: () => request<{ ok: boolean; message?: string; state?: UpdateDownloadState }>('/update/prepare', { method: 'POST', body: {} }),
   openUpdateFolder: () => request<{ ok: boolean; message?: string }>('/update/open-folder', { method: 'POST' }),
+
+  renamePlaylist: (listid: string, name: string) =>
+    request<{ ok: boolean; listid?: string; name?: string; message?: string; code?: string }>('/me/playlists/rename', {
+      method: 'POST',
+      body: { listid, name },
+    }),
+  deletePlaylist: (listid: string, type: 0 | 1) =>
+    request<{ ok: boolean; message?: string; code?: string }>('/me/playlists/delete', {
+      method: 'POST',
+      body: { listid, type },
+    }),
+  removePlaylistTrack: (listid: string, fileId: string) =>
+    request<{ ok: boolean; message?: string; code?: string }>('/me/playlists/tracks/remove', {
+      method: 'POST',
+      body: { listid, fileId },
+    }),
+
+  localAccounts: () => request<{ ok: boolean; accounts: LocalAccount[]; db: LocalDbInfo; currentUid: string; appDataDir: string }>('/local/accounts'),
+  removeLocalAccount: (uid: string) =>
+    request<{ ok: boolean; message?: string }>(`/local/accounts/${encodeURIComponent(uid)}`, { method: 'DELETE' }),
+  localSettings: () => request<{ ok: boolean; settings: Record<string, any>; db: LocalDbInfo }>('/local/settings'),
+  saveLocalSetting: (key: string, value: any) =>
+    request<{ ok: boolean }>('/local/settings', { method: 'POST', body: { key, value } }),
+
+  localTracks: () => request<{ ok: boolean; tracks: LocalTrack[]; total: number; db?: LocalDbInfo }>('/local/tracks'),
+  scanLocalFolder: (folder: string) =>
+    request<LocalScanResult>('/local/scan', { method: 'POST', body: { folder } }),
+  deleteLocalTrack: (id: number | string) =>
+    request<{ ok: boolean; message?: string }>(`/local/tracks/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
+  localStreamUrl: (id: number | string) => `/api/local/stream/${encodeURIComponent(String(id))}`,
+
+  statsPlay: (track: Track) =>
+    request<{ ok: boolean; id?: number }>('/stats/play', {
+      method: 'POST',
+      body: {
+        track: {
+          hash: track.hash,
+          name: track.name,
+          artist: track.artist,
+          album: track.album,
+          cover: track.cover,
+          duration: track.duration,
+          source: track.source || 'kugou',
+        },
+      },
+    }),
+  statsListen: (id: number, seconds: number) =>
+    request<{ ok: boolean }>('/stats/listen', { method: 'POST', body: { id, seconds } }),
+  statsOverview: () => request<StatsOverview>('/stats/overview'),
+  clearStats: () => request<{ ok: boolean; message?: string }>('/stats', { method: 'DELETE' }),
+}
+
+export interface LocalDbInfo {
+  path: string
+  dataDir: string
+  size: number
+  counts: { accounts: number; playEvents: number; localTracks: number; settings: number }
+}
+
+export interface LocalAccount {
+  uid: string
+  nickname: string
+  avatar: string
+  level?: number | null
+  vipLabel?: string
+  isCurrent?: boolean
+  createdAt?: number
+  updatedAt?: number
+}
+
+export interface LocalTrack {
+  id: number
+  path: string
+  folder: string
+  name: string
+  artist: string
+  album: string
+  ext: string
+  duration: number
+  size: number
+  mtime: number
+  addedAt: number
+}
+
+export interface LocalScanResult {
+  ok: boolean
+  message?: string
+  folder?: string
+  added?: number
+  updated?: number
+  scanned?: number
+  skipped?: number
+  total?: number
+  removed?: number
+  truncated?: boolean
+  error?: string
+}
+
+export interface StatsDay {
+  key: string
+  label: string
+  sec: number
+  plays: number
+}
+
+export interface StatsOverview {
+  ok: boolean
+  totals: { plays: number; sec: number }
+  today: { plays: number; sec: number }
+  week: { plays: number; sec: number }
+  days: StatsDay[]
+  topArtists: Array<{ name: string; sec: number; plays: number }>
+  topTracks: Array<{ hash: string; name: string; artist: string; cover?: string; sec: number; plays: number }>
+  recent: Array<{ id: number; hash: string; name: string; artist: string; cover?: string; listenedSec: number; duration: number; source?: string; startedAt: number }>
+  localCount: number
+  generatedAt: number
 }

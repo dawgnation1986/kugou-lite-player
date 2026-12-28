@@ -1,7 +1,7 @@
 {
   "name": "kugou-lite-player",
   "productName": "Kugou Lite Player",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "酷狗概念版第三方桌面播放器：Vue 3 + Electron + KuGouMusicApi",
   "author": "Kugou Lite Player",
@@ -17,6 +17,7 @@
     "dist:win": "vite build && electron-builder --win zip --x64"
   },
   "dependencies": {
+    "adm-zip": "^0.7.2",
     "express": "^4.21.2"
   },
   "devDependencies": {
@@ -51,6 +52,7 @@
       "dist/**/*",
       "!dist/**/*.map",
       "server/index.cjs",
+      "server/db.cjs",
       "server/kugou-api/**/*",
       "!server/kugou-api/docs/**",
       "!server/kugou-api/.github/**",

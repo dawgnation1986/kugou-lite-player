@@ -391,7 +391,7 @@ async function consturctServer(moduleDefs) {
         });
 
         // 请求成功日志
-        console.log('[OK]', decode(req.originalUrl));
+        if (!process.env.KUGOU_API_QUIET) console.log('[OK]', decode(req.originalUrl));
 
         // Step 6: 处理模块返回的 Cookie
         // 将模块设置的 Cookie 通过 Set-Cookie 响应头写回客户端
@@ -425,7 +425,7 @@ async function consturctServer(moduleDefs) {
         const moduleResponse = e;
 
         // 错误日志
-        console.log('[ERR]', decode(req.originalUrl), {
+        if (!process.env.KUGOU_API_QUIET) console.log('[ERR]', decode(req.originalUrl), {
           status: moduleResponse.status,
           body: moduleResponse.body,
         });
@@ -489,7 +489,7 @@ async function startService() {
 
   // 启动 HTTP 服务并监听指定端口和主机
   appExt.service = app.listen(port, host, () => {
-    console.log(`server running @ http://${host || 'localhost'}:${port}`);
+    if (!process.env.KUGOU_API_QUIET) console.log(`server running @ http://${host || 'localhost'}:${port}`);
   });
 
   return appExt;

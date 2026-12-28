@@ -35,6 +35,73 @@ const MODE_ORDER: PlayMode[] = ['order', 'repeat', 'repeat-one', 'shuffle']
 
 let audio: HTMLAudioElement | null = null
 let sleepInterval = 0
+let statsToken = 0
+let audioCtx: AudioContext | null = null
+let audioSource: MediaElementAudioSourceNode | null = null
+let eqFilters: BiquadFilterNode[] = []
+let statsInterval = 0
+
+export const EQ_BANDS = [60, 150, 400, 1000, 2400, 6000, 12000]
+export const EQ_BAND_LABELS = ['60', '150', '400', '1K', '2.4K', '6K', '12K']
+export const EQ_PRESETS: Record<string, { label: string; gains: number[] }> = {
+  flat: { label: '默认', gains: [0, 0, 0, 0, 0, 0, 0] },
+  pop: { label: '流行', gains: [-1, 2, 3, 4, 2, 0, -1] },
+  rock: { label: '摇滚', gains: [4, 3, 1, -1, 1, 3, 4] },
+  classical: { label: '古典', gains: [3, 2, 0, -1, 0, 2, 3] },
+  jazz: { label: '爵士', gains: [2, 1, 0, 2, 1, 2, 3] },
+  bass: { label: '低音', gains: [6, 5, 3, 1, 0, 0, 0] },
+  vocal: { label: '人声', gains: [-2, -1, 0, 3, 4, 2, 0] },
+  electronic: { label: '电子', gains: [4, 2, 0, 1, 2, 4, 5] },
+}
+
+const EQ_KEY = 'kg.eq.v1'
+
+function ensureAudioGraph(): AudioContext | null {
+  const a = getAudio()
+  if (audioCtx) return audioCtx
+  try {
+    const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext
+    if (!Ctx) return null
+    audioCtx = new Ctx()
+    audioSource = audioCtx.createMediaElementSource(a)
+    eqFilters = EQ_BANDS.map((freq) => {
+      const f = audioCtx!.createBiquadFilter()
+      f.type = 'peaking'
+      f.frequency.value = freq
+      f.Q.value = 1.0
+      f.gain.value = 0
+      return f
+    })
+    let node: AudioNode = audioSource!
+    for (const f of eqFilters) {
+      node.connect(f)
+      node = f
+    }
+    node.connect(audioCtx.destination)
+  } catch {
+    audioCtx = null
+    audioSource = null
+    eqFilters = []
+  }
+  return audioCtx
+}
+
+function applyEqToGraph(enabled: boolean, gains: number[]) {
+  for (let i = 0; i < eqFilters.length; i++) {
+    try {
+      eqFilters[i].gain.value = enabled ? Number(gains[i] || 0) : 0
+    } catch {}
+  }
+}
+
+function loadEq(): { enabled: boolean; preset: string; gains: number[] } {
+  const raw = readJSON<any>(EQ_KEY, {})
+  const gains = Array.isArray(raw && raw.gains) && raw.gains.length === EQ_BANDS.length
+    ? raw.gains.map((g: any) => clamp(Number(g) || 0, -12, 12))
+    : [...EQ_PRESETS.flat.gains]
+  const preset = typeof raw?.preset === 'string' && EQ_PRESETS[raw.preset] ? raw.preset : 'flat'
+  return { enabled: raw?.enabled === true, preset, gains }
+}
 
 function getAudio(): HTMLAudioElement {
   if (!audio) {
@@ -86,6 +153,12 @@ export const usePlayerStore = defineStore('player', {
     errorHandledHash: '',
     _ignoreAudioError: false,
     persistTimer: 0,
+    eqEnabled: false,
+    eqPreset: 'flat',
+    eqGains: [...EQ_PRESETS.flat.gains] as number[],
+    statsEventId: 0,
+    statsSeconds: 0,
+    statsLastReport: 0,
   }),
   getters: {
     currentTrack(state): Track | null {
@@ -121,6 +194,12 @@ export const usePlayerStore = defineStore('player', {
       const hist = readRaw<HistoryEntry[]>(HISTORY_KEY, [])
       this.localHistory = Array.isArray(hist) ? hist.filter((h) => h && h.track && h.track.hash) : []
 
+      const eq = loadEq()
+      this.eqEnabled = eq.enabled
+      this.eqPreset = eq.preset
+      this.eqGains = eq.gains
+      // 均衡器在首次播放时再创建 AudioContext，避免启动就占用音频/GPU 资源
+
       const a = getAudio()
       a.volume = this.volume
       a.muted = this.muted
@@ -138,6 +217,7 @@ export const usePlayerStore = defineStore('player', {
       })
       a.addEventListener('pause', () => {
         this.playing = false
+        this.flushStats()
       })
       a.addEventListener('ended', () => this.handleEnded())
       a.addEventListener('error', () => {
@@ -153,10 +233,25 @@ export const usePlayerStore = defineStore('player', {
         }, 600)
       })
 
-      window.addEventListener('beforeunload', () => this.persistNow())
+      window.addEventListener('beforeunload', () => {
+        this.flushStats(true)
+        this.persistNow()
+      })
       window.setInterval(() => {
         if (this.playing) this.persistNow()
       }, 5000)
+      if (!statsInterval) {
+        statsInterval = window.setInterval(() => {
+          if (!this.playing) return
+          const ac = audio
+          if (!ac || ac.paused) return
+          if (this.statsEventId) {
+            const cap = this.duration > 0 ? this.duration : 24 * 3600
+            this.statsSeconds = Math.min(cap, this.statsSeconds + 5)
+            if (Math.floor(this.statsSeconds / 15) > Math.floor(this.statsLastReport / 15)) this.flushStats()
+          }
+        }, 5000)
+      }
 
       if ('mediaSession' in navigator) {
         try {
@@ -166,6 +261,70 @@ export const usePlayerStore = defineStore('player', {
           navigator.mediaSession.setActionHandler('nexttrack', () => this.next())
         } catch {}
       }
+    },
+
+    startStats(track: Track) {
+      const token = ++statsToken
+      this.statsEventId = 0
+      this.statsSeconds = 0
+      this.statsLastReport = 0
+      api
+        .statsPlay(track)
+        .then((r) => {
+          if (token === statsToken && r && r.ok && r.id) this.statsEventId = r.id
+        })
+        .catch(() => {})
+    },
+    flushStats(useBeacon = false) {
+      if (!this.statsEventId || this.statsSeconds <= 0) return
+      const id = this.statsEventId
+      const sec = Math.max(1, Math.min(this.duration > 0 ? Math.round(this.duration) : 86400, Math.round(this.statsSeconds)))
+      this.statsLastReport = this.statsSeconds
+      if (useBeacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        try {
+          const blob = new Blob([JSON.stringify({ id, seconds: sec })], { type: 'application/json' })
+          if (navigator.sendBeacon('/api/stats/listen', blob)) return
+        } catch {}
+      }
+      api.statsListen(id, sec).catch(() => {})
+    },
+    setEqEnabled(enabled: boolean) {
+      this.eqEnabled = Boolean(enabled)
+      applyEqToGraph(this.eqEnabled, this.eqGains)
+      this.saveEq()
+      if (this.eqEnabled) {
+        const ctx = ensureAudioGraph()
+        if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {})
+        applyEqToGraph(this.eqEnabled, this.eqGains)
+      }
+    },
+    saveEq() {
+      writeJSON(EQ_KEY, { enabled: this.eqEnabled, preset: this.eqPreset, gains: this.eqGains })
+    },
+    setEqPreset(name: string) {
+      const preset = EQ_PRESETS[name]
+      if (!preset) return
+      this.eqPreset = name
+      this.eqGains = [...preset.gains]
+      applyEqToGraph(this.eqEnabled, this.eqGains)
+      this.saveEq()
+    },
+    setEqBand(index: number, gain: number) {
+      if (index < 0 || index >= EQ_BANDS.length) return
+      const g = clamp(Number(gain) || 0, -12, 12)
+      const next = [...this.eqGains]
+      next[index] = g
+      this.eqGains = next
+      this.eqPreset = 'custom'
+      applyEqToGraph(this.eqEnabled, this.eqGains)
+      this.saveEq()
+    },
+    resetEq() {
+      this.eqPreset = 'flat'
+      this.eqGains = [...EQ_PRESETS.flat.gains]
+      this.eqEnabled = false
+      applyEqToGraph(false, this.eqGains)
+      this.saveEq()
     },
 
     persistNow() {
@@ -202,7 +361,8 @@ export const usePlayerStore = defineStore('player', {
 
     onTrackStarted(track: Track) {
       this.saveLocalHistory(track)
-      useUserStore().syncPlay(track)
+      if (track.source !== 'local') useUserStore().syncPlay(track)
+      this.startStats(track)
       try {
         document.title = `${track.name} - ${track.artist} · 概念播放器`
       } catch {}
@@ -249,6 +409,11 @@ export const usePlayerStore = defineStore('player', {
         return
       }
 
+      this.flushStats()
+      statsToken += 1
+      this.statsEventId = 0
+      this.statsSeconds = 0
+      this.statsLastReport = 0
       this.loadingTrack = true
       this.playing = false
       this.trial = false
@@ -271,48 +436,67 @@ export const usePlayerStore = defineStore('player', {
       this.schedulePersist()
 
       try {
-        const res = await api.songUrl({
-          hash: track.hash,
-          quality: ui.settings.quality,
-          albumId: track.albumId,
-          mixId: track.mixId,
-        })
-        if (token !== this.playToken) return
+        let audioUrl = ''
+        if (track.source === 'local' && track.localId !== undefined && track.localId !== null) {
+          this._ignoreAudioError = true
+          this.audioLoadedHash = track.hash
+          this.resolvedQuality = 'local'
+          this.qualityLabel = '本地文件'
+          this.trial = false
+          this.duration = Number(track.duration) || 0
+          audioUrl = api.localStreamUrl(track.localId)
+        } else {
+          const res = await api.songUrl({
+            hash: track.hash,
+            quality: ui.settings.quality,
+            albumId: track.albumId,
+            mixId: track.mixId,
+          })
+          if (token !== this.playToken) return
 
-        if (!res.ok || !res.url) {
-          this.loadingTrack = false
-          const msg = res.message || '暂时无法播放这首歌'
-          this.errorMessage = msg
-          if (res.code === 'LOGIN_EXPIRED') {
-            useUserStore().applySession({ loggedIn: false, user: null })
-            ui.toast('登录已过期，请重新登录后再播放', 'warning')
-          } else {
-            ui.toast(msg, 'warning')
+          if (!res.ok || !res.url) {
+            this.loadingTrack = false
+            const msg = res.message || '暂时无法播放这首歌'
+            this.errorMessage = msg
+            if (res.code === 'LOGIN_EXPIRED') {
+              useUserStore().applySession({ loggedIn: false, user: null })
+              ui.toast('登录已过期，请重新登录后再播放', 'warning')
+            } else {
+              ui.toast(msg, 'warning')
+            }
+            if (this.queue.length > 1 && res.code !== 'VIP_REQUIRED') {
+              window.setTimeout(() => {
+                if (token === this.playToken) this.next(true)
+              }, 900)
+            }
+            return
           }
-          if (this.queue.length > 1 && res.code !== 'VIP_REQUIRED') {
-            window.setTimeout(() => {
-              if (token === this.playToken) this.next(true)
-            }, 900)
-          }
-          return
-        }
 
-        this._ignoreAudioError = true
-        this.audioLoadedHash = track.hash
-        this.resolvedQuality = res.quality || '128'
-        this.qualityLabel = res.qualityLabel || ''
-        this.trial = Boolean(res.trial)
-        this.duration = Number(res.timeLength) || track.duration || 0
-        if (res.downgraded) {
-          ui.toast(`所选音质不可用，已自动降级为 ${res.qualityLabel || res.quality}`, 'info')
+          this._ignoreAudioError = true
+          this.audioLoadedHash = track.hash
+          this.resolvedQuality = res.quality || '128'
+          this.qualityLabel = res.qualityLabel || ''
+          this.trial = Boolean(res.trial)
+          this.duration = Number(res.timeLength) || track.duration || 0
+          if (res.downgraded) {
+            ui.toast(`所选音质不可用，已自动降级为 ${res.qualityLabel || res.quality}`, 'info')
+          }
+          if (res.trial) {
+            ui.toast('当前为 60 秒试听片段，登录并开通权益后可听完整版', 'info', 4200)
+          }
+          // 走同源代理，音频才能接入 Web Audio 均衡器（直接跨域会被静音）
+          audioUrl = `/api/audio/proxy?url=${encodeURIComponent(res.url)}`
         }
-        if (res.trial) {
-          ui.toast('当前为 60 秒试听片段，登录并开通权益后可听完整版', 'info', 4200)
+        // 首次播放时建立 Web Audio 均衡器链路
+        const ctx = ensureAudioGraph()
+        if (ctx && ctx.state === 'suspended') {
+          ctx.resume().catch(() => {})
         }
+        applyEqToGraph(this.eqEnabled, this.eqGains)
         a.volume = this.volume
         a.muted = this.muted
         a.defaultPlaybackRate = this.playbackRate
-        a.src = res.url
+        a.src = audioUrl
         try {
           a.playbackRate = this.playbackRate
         } catch {}

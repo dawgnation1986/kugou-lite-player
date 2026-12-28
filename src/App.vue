@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppSidebar from '@/components/AppSidebar.vue'
 import TopBar from '@/components/TopBar.vue'
 import PlayerBar from '@/components/PlayerBar.vue'
@@ -12,6 +12,7 @@ import { useUserStore } from '@/stores/user'
 import { usePlayerStore } from '@/stores/player'
 
 const route = useRoute()
+const router = useRouter()
 const ui = useUiStore()
 const user = useUserStore()
 const player = usePlayerStore()
@@ -37,6 +38,7 @@ function syncTrayState() {
     title: t?.name || '',
     artist: t?.artist || '',
     liked: t ? user.isLiked(t) : false,
+    mini: route.name === 'mini',
   })
 }
 
@@ -62,6 +64,15 @@ function handleTrayCommand(command: string) {
   else if (command === 'next') player.next()
   else if (command === 'toggle-like') trayToggleLike()
   else if (command === 'show-window') desktopBridge()?.showWindow?.()
+  else if (command === 'toggle-mini') {
+    if (route.name === 'mini') {
+      desktopBridge()?.setMiniMode?.(false)
+      router.push('/player')
+    } else {
+      router.push('/mini')
+    }
+    syncTrayState()
+  }
 }
 
 /** 让同一路由下的参数变化（搜索词、歌单 id、tab）重新挂载视图，其它 query 变化不闪烁 */
@@ -148,6 +159,7 @@ watch(
       player.currentTrack ? user.isLiked(player.currentTrack) : false,
       player.queue.length > 0,
       user.loggedIn,
+      route.name,
     ] as const,
   () => syncTrayState()
 )
