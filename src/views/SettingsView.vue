@@ -13,6 +13,7 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Minimize2,
   Monitor,
   Moon,
   Palette,
@@ -59,7 +60,19 @@ const vipLoading = ref(false)
 const isVip = ref<boolean | null>(null)
 
 const levelText = computed(() => (user.user?.level ? `Lv.${user.user.level}` : ''))
-const appVersion = computed(() => health.value?.version || '1.2.0')
+const appVersion = computed(() => health.value?.version || '1.3.0')
+const isDesktop = computed(() => Boolean((window as any).kgDesktop?.isDesktop))
+
+function toggleCloseToTray() {
+  const next = !ui.settings.closeToTray
+  ui.setCloseToTray(next)
+  ui.toast(next ? '已开启：关闭窗口后继续在后台播放，右键托盘图标可控制' : '已关闭：关闭窗口时退出应用', 'info', 2400)
+}
+
+function hideToTray() {
+  const bridge = (window as any).kgDesktop
+  if (bridge && typeof bridge.hideToTray === 'function') bridge.hideToTray()
+}
 
 // ---- 云端更新 ----
 const UPDATE_ROUTE_KEY = 'kg.updateRoute.v1'
@@ -306,6 +319,11 @@ function goLogin() {
 }
 
 const vipText = computed(() => {
+  const v = user.me?.vip
+  if (v) {
+    if (v.isVip) return `${v.label}${v.subLabel ? ' · ' + v.subLabel : ''}${v.level ? ' · 成长 Lv.' + v.level : ''}`
+    return '未开通 VIP · 可在个人主页签到领取概念版 VIP'
+  }
   if (vipLoading.value) return '正在查询权益…'
   if (isVip.value === true) return '概念版 VIP 生效中'
   if (isVip.value === false) return '未检测到生效中的概念版 VIP'
@@ -400,6 +418,45 @@ onBeforeUnmount(() => stopStatusPolling())
     </section>
 
     <!-- 账号 -->
+    <!-- 常驻后台与托盘 -->
+    <section class="set-card">
+      <div class="set-card-head">
+        <span class="set-icon"><Monitor :size="17" /></span>
+        <div>
+          <h2>常驻后台与托盘</h2>
+          <p>把主窗口收进系统托盘，音乐继续播放；右键托盘图标就能控制播放</p>
+        </div>
+      </div>
+
+      <div class="tray-row">
+        <div class="tray-info">
+          <strong>关闭主窗口时最小化到托盘</strong>
+          <em>开启后点窗口右上角 × 不会退出，音乐和计时器继续在后台运行；要真正退出请用托盘菜单里的「退出概念播放器」。</em>
+        </div>
+        <button
+          class="switch"
+          :class="{ on: ui.settings.closeToTray }"
+          type="button"
+          role="switch"
+          :aria-checked="ui.settings.closeToTray"
+          :disabled="!isDesktop"
+          :title="isDesktop ? (ui.settings.closeToTray ? '当前开启' : '当前关闭') : '仅桌面客户端可用'"
+          @click="toggleCloseToTray"
+        >
+          <span class="switch-knob" />
+        </button>
+      </div>
+
+      <div class="tray-hint">
+        <span>托盘右键菜单：显示主窗口 / 播放·暂停 / 上一首 / 下一首 / 喜欢当前歌曲 / 关闭时最小化 / 退出</span>
+        <button class="btn btn-subtle btn-sm" type="button" :disabled="!isDesktop" @click="hideToTray">
+          <Minimize2 :size="14" />
+          立即隐藏到托盘
+        </button>
+      </div>
+      <p v-if="!isDesktop" class="tray-note">当前是浏览器页面，没有系统托盘；用打包后的 Windows 客户端启动即可使用。</p>
+    </section>
+
     <section class="set-card">
       <div class="set-card-head">
         <span class="set-icon"><UserRound :size="17" /></span>
@@ -1354,5 +1411,79 @@ onBeforeUnmount(() => stopStatusPolling())
   .shortcut-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.tray-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-soft);
+  background: var(--surface-2);
+}
+.tray-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.tray-info strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.tray-info em {
+  font-style: normal;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+.switch {
+  width: 42px;
+  height: 24px;
+  border-radius: 99px;
+  padding: 2px;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  flex: none;
+  transition: background-color 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+.switch-knob {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.28);
+  transition: transform 0.16s var(--ease);
+}
+.switch.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.switch.on .switch-knob {
+  transform: translateX(18px);
+}
+.switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.tray-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+.tray-note {
+  margin: 9px 0 0;
+  font-size: 11.5px;
+  color: var(--text-3);
 }
 </style>

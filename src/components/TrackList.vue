@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router'
-import { FolderPlus, ListPlus } from 'lucide-vue-next'
+import { FolderPlus, Heart, ListPlus } from 'lucide-vue-next'
 import type { Track } from '@/api'
 import CoverImage from './CoverImage.vue'
 import EqualizerBars from './EqualizerBars.vue'
@@ -47,6 +47,19 @@ function onAdd(track: Track) {
   }
   ui.openAddToPlaylist(track)
 }
+async function onLike(track: Track) {
+  if (!user.loggedIn) {
+    ui.toast('请先登录酷狗账号，再喜欢歌曲', 'info')
+    router.push({ name: 'login', query: { redirect: route.fullPath } })
+    return
+  }
+  const r = await user.toggleLike(track)
+  if (r.ok) {
+    ui.toast(r.liked ? `已喜欢「${track.name}」，同步到酷狗「我喜欢」` : `已取消喜欢「${track.name}」`, 'success', 2000)
+  } else if (r.message && r.message !== 'NOT_LOGGED_IN') {
+    ui.toast(r.message, 'error', 3600)
+  }
+}
 </script>
 
 <template>
@@ -80,7 +93,7 @@ function onAdd(track: Track) {
         v-for="(t, i) in tracks"
         :key="`${t.hash}-${i}`"
         class="tl-row"
-        :class="{ current: isCurrent(t), playing: isPlaying(t) }"
+        :class="{ current: isCurrent(t), playing: isPlaying(t), 'is-liked': user.isLiked(t) }"
         role="button"
         tabindex="0"
         :title="`播放 ${t.name} - ${t.artist}`"
@@ -105,6 +118,17 @@ function onAdd(track: Track) {
         <div v-if="showAlbum" class="c-album truncate" :title="t.album">{{ t.album || '—' }}</div>
         <div class="c-dur tabular">{{ formatDuration(t.duration) }}</div>
         <div class="c-act">
+          <button
+            class="row-act like-act"
+            :class="{ liked: user.isLiked(t) }"
+            type="button"
+            :title="user.isLiked(t) ? '取消喜欢' : '喜欢（红心，同步到酷狗「我喜欢」）'"
+            :disabled="user.isLikeBusy(t)"
+            @click.stop="onLike(t)"
+          >
+            <Loader2 v-if="user.isLikeBusy(t)" :size="15" class="spin" />
+            <Heart v-else :size="16" :fill="user.isLiked(t) ? 'currentColor' : 'none'" />
+          </button>
           <button class="row-act" type="button" title="下一首播放" @click.stop="onPlayNext(t)">
             <ListPlus :size="16" />
           </button>
@@ -122,7 +146,7 @@ function onAdd(track: Track) {
 .track-list {
   --col-idx: 34px;
   --col-dur: 50px;
-  --col-act: 62px;
+  --col-act: 90px;
   --tl-cols: var(--col-idx) minmax(0, 1fr) minmax(110px, 0.42fr) var(--col-dur) var(--col-act);
   min-width: 0;
 }
@@ -263,6 +287,20 @@ function onAdd(track: Track) {
 .row-act:hover {
   background: var(--surface-3);
   color: var(--accent-text);
+}
+.row-act.like-act.liked {
+  color: #ff4d6a;
+}
+.row-act.like-act.liked:hover {
+  color: #ff4d6a;
+  background: rgba(255, 77, 106, 0.12);
+}
+.row-act:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+.tl-row.is-liked .c-act {
+  opacity: 1;
 }
 .track-list:not(.no-album) .c-act {
   margin-right: -6px;

@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Disc3,
   Gauge,
+  Heart,
   ListEnd,
   ListMusic,
   ListOrdered,
@@ -38,11 +39,13 @@ import { findActiveLine, parseLyrics, type LyricLine, type LyricWord } from '@/u
 import { formatCount, formatDuration } from '@/utils/format'
 import { playModeLabel, usePlayerStore } from '@/stores/player'
 import { useUiStore } from '@/stores/ui'
+import { useUserStore } from '@/stores/user'
 
 const QUALITY_FALLBACK: Record<string, string> = { '128': '标准音质', '320': '高品音质', flac: 'FLAC 无损', high: 'Hi-Res 无损' }
 
 const player = usePlayerStore()
 const ui = useUiStore()
+const user = useUserStore()
 const router = useRouter()
 
 const rootEl = ref<HTMLElement | null>(null)
@@ -52,6 +55,8 @@ const moreOpen = ref(false)
 const isFullscreen = ref(false)
 
 const commentTotal = ref(0)
+const collectCount = ref(0)
+let collectSeq = 0
 const comments = ref<CommentItem[]>([])
 const commentsPage = ref(1)
 const commentsMaxPage = ref(1)
@@ -343,12 +348,75 @@ function closeMore() {
 
 function openPlaylistModal() {
   const t = track.value
-  if (t) ui.openAddToPlaylist(t)
+  if (!t) return
+  if (!user.loggedIn) {
+    ui.toast('请先登录酷狗账号，再添加到歌单', 'info')
+    router.push({ name: 'login', query: { redirect: '/player' } })
+    return
+  }
+  ui.openAddToPlaylist(t)
+}
+
+async function loadCollectCount(t: Track | null) {
+  const seq = ++collectSeq
+  collectCount.value = 0
+  if (!t || !t.mixId) return
+  try {
+    const r = await api.collectCount(t.mixId)
+    if (seq === collectSeq && track.value?.hash === t.hash) collectCount.value = Number(r.count) || 0
+  } catch {}
+}
+
+async function onLike() {
+  const t = track.value
+  if (!t) return
+  if (!user.loggedIn) {
+    ui.toast('请先登录酷狗账号，再喜欢歌曲', 'info')
+    router.push({ name: 'login', query: { redirect: '/player' } })
+    return
+  }
+  const wasLiked = user.isLiked(t)
+  const r = await user.toggleLike(t)
+  if (r.ok) {
+    if (collectCount.value > 0 || wasLiked) collectCount.value = Math.max(0, collectCount.value + (r.liked ? 1 : -1))
+    ui.toast(r.liked ? `已喜欢「${t.name}」，同步到酷狗「我喜欢」` : `已取消喜欢「${t.name}」`, 'success', 1900)
+  } else if (r.message && r.message !== 'NOT_LOGGED_IN') {
+    ui.toast(r.message, 'error', 3400)
+  }
 }
 
 function playNextCurrent() {
   const t = track.value
   if (t) player.playNext(t)
+}
+
+function goArtistPage() {
+  const t = track.value
+  if (!t) return
+  moreOpen.value = false
+  if (t.artistId) router.push({ name: 'artist', params: { id: t.artistId }, query: { name: t.artist } })
+  else router.push({ name: 'search', query: { q: t.artist, type: 'singer' } })
+}
+
+function goAlbumPage() {
+  const t = track.value
+  if (!t) return
+  moreOpen.value = false
+  if (t.albumId) router.push({ name: 'album', params: { id: t.albumId }, query: { name: t.album, artist: t.artist, cover: t.cover } })
+  else if (t.album) router.push({ name: 'search', query: { q: t.album, type: 'album' } })
+}
+
+async function copyTrackInfo() {
+  const t = track.value
+  if (!t) return
+  const text = `${t.name} - ${t.artist}${t.album ? `（${t.album}）` : ''}`
+  try {
+    await navigator.clipboard.writeText(text)
+    ui.toast('已复制歌曲信息', 'success', 1600)
+  } catch {
+    ui.toast('复制失败，请手动选择歌曲信息', 'warning', 2000)
+  }
+  moreOpen.value = false
 }
 
 watch(
@@ -366,11 +434,14 @@ watch(
       loadToken++
       lyricsRaw.value = ''
       lyricsState.value = 'idle'
+      collectSeq++
+      collectCount.value = 0
       return
     }
     if (hash) {
       loadLyrics(t)
       loadCommentCount()
+      loadCollectCount(t)
       if (commentsOpen.value) loadComments(true)
     }
   },
@@ -477,6 +548,17 @@ onBeforeUnmount(() => {
                     </button>
                   </div>
                 </div>
+                <div class="pv-menu-block">
+                  <div class="pv-menu-title">
+                    <span><Disc3 :size="14" /></span>
+                    歌曲与页面
+                  </div>
+                  <div class="pv-menu-links">
+                    <button class="pv-menu-link" type="button" @click="goArtistPage">查看歌手</button>
+                    <button class="pv-menu-link" type="button" :disabled="!track.album" @click="goAlbumPage">查看专辑</button>
+                    <button class="pv-menu-link" type="button" @click="copyTrackInfo">复制歌曲信息</button>
+                  </div>
+                </div>
               </div>
             </Transition>
           </div>
@@ -516,8 +598,18 @@ onBeforeUnmount(() => {
               <h1 class="pv-title selectable">{{ track.name }}</h1>
               <span v-if="track.vip" class="badge-vip">VIP</span>
             </div>
-            <p class="pv-artist selectable">{{ track.artist }}</p>
-            <p v-if="track.album" class="pv-album selectable" :title="track.album">{{ track.album }}</p>
+            <p class="pv-artist">
+              <RouterLink v-if="track.artistId" class="pv-link selectable" :to="{ name: 'artist', params: { id: track.artistId }, query: { name: track.artist } }" :title="`查看歌手：${track.artist}`">{{ track.artist }}</RouterLink>
+              <span v-else class="selectable">{{ track.artist }}</span>
+            </p>
+            <p v-if="track.album" class="pv-album" :title="track.album">
+              <RouterLink
+                v-if="track.albumId"
+                class="pv-link selectable"
+                :to="{ name: 'album', params: { id: track.albumId }, query: { name: track.album, artist: track.artist, cover: track.cover } }"
+              >{{ track.album }}</RouterLink>
+              <span v-else class="selectable">{{ track.album }}</span>
+            </p>
             <div class="pv-chips">
               <span class="pv-chip">{{ qualityText }}</span>
               <span v-if="player.trial" class="pv-chip is-warn">试听片段</span>
@@ -526,6 +618,19 @@ onBeforeUnmount(() => {
               </span>
             </div>
             <div class="pv-actions">
+              <button
+                class="pv-ghost-btn pv-like-btn"
+                :class="{ liked: user.isLiked(track), busy: user.isLikeBusy(track) }"
+                type="button"
+                :title="user.isLiked(track) ? '取消喜欢' : '喜欢（红心，同步到酷狗「我喜欢」）'"
+                :disabled="user.isLikeBusy(track)"
+                @click="onLike"
+              >
+                <Loader2 v-if="user.isLikeBusy(track)" :size="15" class="spin" />
+                <Heart v-else :size="15" :fill="user.isLiked(track) ? 'currentColor' : 'none'" />
+                {{ user.isLiked(track) ? '已喜欢' : '喜欢' }}
+                <span v-if="collectCount > 0" class="pv-count tabular">{{ formatCount(collectCount) }}</span>
+              </button>
               <button class="pv-ghost-btn" type="button" @click="openPlaylistModal">
                 <ListPlus :size="15" />
                 添加到歌单
@@ -1742,5 +1847,57 @@ onBeforeUnmount(() => {
   .pv-bottom {
     height: 82px;
   }
+}
+
+.pv-link {
+  color: inherit;
+  text-decoration: none;
+  border-radius: 4px;
+  transition: color 0.13s var(--ease);
+}
+.pv-link:hover {
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-color: rgba(255, 255, 255, 0.45);
+}
+.pv-like-btn.liked {
+  color: #ff6b84;
+  border-color: rgba(255, 107, 132, 0.42);
+  background: rgba(255, 77, 106, 0.14);
+}
+.pv-like-btn.liked:hover {
+  background: rgba(255, 77, 106, 0.22);
+  color: #ff8da0;
+}
+.pv-like-btn.liked :deep(svg) {
+  color: #ff4d6a;
+}
+.pv-like-btn:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+
+.pv-menu-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pv-menu-link {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+  background: rgba(255, 255, 255, 0.07);
+  transition: background-color 0.12s var(--ease), color 0.12s var(--ease);
+}
+.pv-menu-link:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+.pv-menu-link:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 </style>

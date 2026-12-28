@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Captions,
+  Heart,
   ListMusic,
   ListOrdered,
   Loader2,
@@ -19,12 +20,15 @@ import {
   VolumeX,
 } from 'lucide-vue-next'
 import CoverImage from './CoverImage.vue'
-import { formatDuration } from '@/utils/format'
+import { api, type Track } from '@/api'
+import { formatCount, formatDuration } from '@/utils/format'
 import { playModeLabel, usePlayerStore } from '@/stores/player'
 import { useUiStore } from '@/stores/ui'
+import { useUserStore } from '@/stores/user'
 
 const player = usePlayerStore()
 const ui = useUiStore()
+const user = useUserStore()
 const router = useRouter()
 const route = useRoute()
 
@@ -67,6 +71,37 @@ function onVolume(e: Event) {
 
 function openPlayer() {
   if (route.name !== 'player') router.push('/player')
+}
+
+const collectCount = ref(0)
+let countSeq = 0
+async function loadCollectCount(t: Track | null) {
+  const seq = ++countSeq
+  collectCount.value = 0
+  if (!t || !t.mixId) return
+  try {
+    const r = await api.collectCount(t.mixId)
+    if (seq === countSeq && track.value?.hash === t.hash) collectCount.value = Number(r.count) || 0
+  } catch {}
+}
+watch(() => track.value?.mixId, (mixId) => loadCollectCount(track.value), { immediate: true })
+
+async function onLike() {
+  const t = track.value
+  if (!t) return
+  if (!user.loggedIn) {
+    ui.toast('请先登录酷狗账号，再喜欢歌曲', 'info')
+    router.push({ name: 'login', query: { redirect: route.fullPath } })
+    return
+  }
+  const wasLiked = user.isLiked(t)
+  const r = await user.toggleLike(t)
+  if (r.ok) {
+    if (collectCount.value > 0 || wasLiked) collectCount.value = Math.max(0, collectCount.value + (r.liked ? 1 : -1))
+    ui.toast(r.liked ? `已喜欢「${t.name}」，同步到酷狗「我喜欢」` : `已取消喜欢「${t.name}」`, 'success', 1800)
+  } else if (r.message && r.message !== 'NOT_LOGGED_IN') {
+    ui.toast(r.message, 'error', 3400)
+  }
 }
 </script>
 
@@ -143,6 +178,19 @@ function openPlayer() {
 
     <div class="pb-right">
       <span v-if="track && player.trial" class="trial-pill" title="当前只能播放试听片段，登录并开通权益后可听完整版">试听</span>
+      <button
+        v-if="track"
+        class="like-pill"
+        :class="{ liked: user.isLiked(track), busy: user.isLikeBusy(track) }"
+        type="button"
+        :title="user.isLiked(track) ? '取消喜欢' : '喜欢（红心，同步到酷狗「我喜欢」）'"
+        :disabled="user.isLikeBusy(track)"
+        @click="onLike"
+      >
+        <Loader2 v-if="user.isLikeBusy(track)" :size="16" class="spin" />
+        <Heart v-else :size="17" :fill="user.isLiked(track) ? 'currentColor' : 'none'" />
+        <span v-if="collectCount > 0" class="like-num tabular">{{ formatCount(collectCount) }}</span>
+      </button>
       <button
         class="icon-btn"
         :class="{ 'is-active': route.name === 'player' }"
@@ -349,6 +397,36 @@ a.pb-title:hover {
 .pb-right .icon-btn.is-active {
   background: var(--accent-soft);
   color: var(--accent-text);
+}
+.like-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  transition: background-color 0.12s var(--ease), color 0.12s var(--ease);
+  flex: none;
+}
+.like-pill:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: #e83658;
+}
+.like-pill.liked {
+  color: #ff4d6a;
+}
+.like-pill.liked:hover:not(:disabled) {
+  background: rgba(255, 77, 106, 0.12);
+  color: #ff4d6a;
+}
+.like-pill:disabled {
+  cursor: default;
+}
+.like-num {
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1;
 }
 .trial-pill {
   height: 20px;

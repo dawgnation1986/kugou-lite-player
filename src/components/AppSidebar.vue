@@ -14,6 +14,7 @@ import {
   Monitor,
   Moon,
   Radio,
+  RadioTower,
   Search,
   Settings,
   Sun,
@@ -34,6 +35,7 @@ const mainNav = [
   { label: '发现音乐', to: '/', icon: Compass, match: 'discover' },
   { label: '每日推荐', to: '/daily', icon: CalendarDays, match: 'daily' },
   { label: '私人漫游', to: '/fm', icon: Radio, match: 'fm' },
+  { label: '场景电台', to: '/radio', icon: RadioTower, match: 'radio' },
   { label: '排行榜', to: '/ranks', icon: BarChart3, match: 'ranks' },
   { label: '搜索', to: '/search', icon: Search, match: 'search' },
 ]
@@ -70,8 +72,31 @@ function isPlaylistActive(p: Playlist): boolean {
 async function onLogout() {
   await user.logout()
   ui.toast('已退出登录', 'info', 1800)
-  if (route.name === 'library' || route.name === 'history') router.push('/')
+  if (route.name === 'library' || route.name === 'history' || route.name === 'profile') router.push('/')
 }
+
+const vipInfo = computed(() => user.me?.vip || null)
+const sideVipLabel = computed(() => {
+  const v = vipInfo.value
+  if (!v || !v.isVip) return ''
+  const l = v.label || ''
+  if (l.includes('超级')) return '超级VIP'
+  if (l.includes('TVIP')) return 'TVIP'
+  if (l.includes('畅听')) return '畅听包'
+  if (l.includes('VIP')) return 'VIP'
+  return l.slice(0, 6)
+})
+const userSub = computed(() => {
+  if (!user.loggedIn) return ''
+  const lv = user.me?.profile?.level ?? user.me?.grade?.p_grade ?? null
+  const parts: string[] = []
+  if (lv !== null && lv !== undefined && lv !== '') parts.push(`Lv.${lv}`)
+  if (vipInfo.value) {
+    if (vipInfo.value.isVip) parts.push(vipInfo.value.label.replace('概念版 ', ''))
+    else parts.push('未开通 VIP')
+  }
+  return parts.join(' · ') || '已登录酷狗账号'
+})
 
 const themeIcon = computed(() => (ui.settings.theme === 'light' ? Sun : ui.settings.theme === 'dark' ? Moon : Monitor))
 const themeLabel = computed(() => (ui.settings.theme === 'light' ? '浅色' : ui.settings.theme === 'dark' ? '深色' : '跟随系统'))
@@ -164,13 +189,16 @@ function cycleTheme() {
 
     <div class="sidebar-foot">
       <div v-if="user.loggedIn" class="user-card">
-        <button class="user-main" type="button" title="查看我的歌单" @click="router.push('/library')">
+        <button class="user-main" type="button" title="查看个人主页（VIP / 等级 / 勋章）" @click="router.push('/profile')">
           <span class="avatar">
             <CoverImage :src="user.user?.avatar" :alt="user.user?.nickname || '头像'" rounded="full" :icon-size="15" />
           </span>
           <span class="user-text">
-            <span class="user-name truncate">{{ user.user?.nickname || '酷狗用户' }}</span>
-            <span class="user-sub truncate">已登录酷狗账号</span>
+            <span class="user-name-row">
+              <span class="user-name truncate">{{ user.user?.nickname || '酷狗用户' }}</span>
+              <span v-if="sideVipLabel" class="side-vip">{{ sideVipLabel }}</span>
+            </span>
+            <span class="user-sub truncate">{{ userSub }}</span>
           </span>
         </button>
         <button class="icon-btn logout-btn" type="button" title="退出登录" @click="onLogout">
@@ -422,10 +450,32 @@ function cycleTheme() {
   min-width: 0;
   line-height: 1.3;
 }
+.user-name-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
 .user-name {
   font-size: 13px;
   font-weight: 550;
   color: var(--text);
+}
+.side-vip {
+  flex: none;
+  height: 16px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: #8a5a00;
+  background: linear-gradient(135deg, #ffe7a8, #f7c65a);
+}
+:root[data-theme='dark'] .side-vip {
+  color: #2a1c00;
 }
 .user-sub {
   font-size: 11px;

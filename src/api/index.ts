@@ -11,6 +11,7 @@ export interface Track {
   vip: boolean
   privilege: number | null
   mixId: string
+  fileId?: string
 }
 
 export interface Playlist {
@@ -185,6 +186,116 @@ export interface SongUrlResult {
   message?: string
 }
 
+export interface RadioScene {
+  key: string
+  id: string
+  name: string
+  tagid: string
+  icon: string
+  homeIcon: string
+}
+
+export interface RadioSongsResult {
+  ok: boolean
+  kind: 'scene' | 'normal' | 'small'
+  mode?: string
+  tagid?: string
+  scene?: { name: string; tagid: string; icon: string } | null
+  title?: string
+  curMark?: string | number
+  remain?: number | null
+  tracks: Track[]
+  isEnd?: boolean
+  timestamp?: number
+}
+
+export interface VipInfo {
+  isVip: boolean
+  label: string
+  subLabel?: string
+  level?: number | null
+  score?: number | null
+  expireAt?: number | null
+  concept?: {
+    active: boolean
+    paid: boolean
+    productType: string
+    label: string
+    tag: string
+    level?: number | null
+    score?: number | null
+    expireAt?: number | null
+    year?: boolean
+    quota?: number | null
+  } | null
+  main?: {
+    active: boolean
+    paid: boolean
+    brand?: string
+    label: string
+    level?: number | null
+    score?: number | null
+    expireAt?: number | null
+    year?: boolean
+    userType?: number
+    rawType?: string
+  } | null
+  mainList?: any[]
+  busiList?: any[]
+  sourceOk?: boolean
+}
+
+export interface GradeInfo {
+  ok: boolean
+  p_grade?: number | null
+  p_current_point?: number | null
+  p_grade_point?: number | null
+  p_next_grade?: number | null
+  p_next_grade_point?: number | null
+  d_sec?: number | null
+  duration?: number | null
+}
+
+export interface MedalItem {
+  id: string
+  name: string
+  levelAlias?: string
+  type?: string
+  icon: string
+  bigPic?: string
+  desc?: string
+  expire?: string
+  h5Url?: string
+  isNew?: boolean
+}
+
+export interface MeProfileData {
+  ok: boolean
+  profile: UserProfile & {
+    gender?: number | null
+    city?: string
+    age?: number | null
+    fans?: number | null
+    follows?: number | null
+    songCount?: number | null
+    playlistCount?: number | null
+  }
+  vip: VipInfo
+  grade: GradeInfo
+  medals: { total: number; received: number; list: MedalItem[]; ok: boolean }
+  refreshedAt: number
+}
+
+export interface MyLikesResult {
+  ok: boolean
+  listid: string
+  name: string
+  total: number
+  items: Array<{ hash: string; mixId: string; fileId?: string; name: string; artist: string }>
+  hashes: string[]
+  fileMap: Record<string, string>
+}
+
 export type Quality = '128' | '320' | 'flac' | 'high'
 
 export class ApiError extends Error {
@@ -299,6 +410,23 @@ export const api = {
     }),
   vip: () => request<{ ok: boolean; isVip?: boolean | null; raw?: any; message?: string }>('/me/vip'),
   claimVip: () => request<{ ok: boolean; day?: string; message: string }>('/me/vip/claim', { method: 'POST' }),
+  collectCount: (mixId: string) => request<{ ok: boolean; count: number; countText: string }>('/track/collect-count', { query: { mixId } }),
+  myLikes: () => request<MyLikesResult>('/me/likes'),
+  setLike: (track: Track, liked: boolean, fileId?: string) =>
+    request<{ ok: boolean; liked?: boolean; listid?: string; name?: string; message?: string; code?: string }>('/me/likes', {
+      method: 'POST',
+      body: { track: { hash: track.hash, name: track.name, albumId: track.albumId, mixId: track.mixId, fileId: track.fileId || fileId || '' }, liked, fileId: fileId || track.fileId || '' },
+    }),
+  createPlaylist: (name: string, isPri = false) =>
+    request<{ ok: boolean; listid?: string; name?: string; message?: string; code?: string }>('/me/playlists/create', {
+      method: 'POST',
+      body: { name, isPri },
+    }),
+  meProfile: () => request<MeProfileData>('/me/profile'),
+  radioScenes: () => request<{ ok: boolean; scenes: RadioScene[]; cached?: boolean }>('/radio/scenes'),
+  radioSceneSongs: (tagid: string, pagesize = 8) => request<RadioSongsResult>('/radio/songs', { query: { tagid, pagesize } }),
+  radioSongs: (mode: 'normal' | 'small' = 'normal', extra: Record<string, string | number> = {}) =>
+    request<RadioSongsResult>('/radio/radio', { query: { mode, action: 'login', ...extra } }),
 
   updateRoutes: () => request<{ ok: boolean; repo: string; currentVersion: string; routes: UpdateRoute[] }>('/update/routes'),
   updateProbe: (ids?: string[]) => request<{ ok: boolean; routes: UpdateProbe[] }>('/update/probe', { query: { ids: ids?.join(',') } }),

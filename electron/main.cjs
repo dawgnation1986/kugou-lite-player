@@ -7,7 +7,7 @@
  * 打包时关闭 asar（见 package.json build.asar=false），让子进程能直接从真实文件系统读取内置接口源码。
  */
 
-const { app, BrowserWindow, Menu, shell, dialog } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog, Tray, nativeImage, ipcMain } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -29,6 +29,160 @@ let logStream = null;
 let quitting = false;
 let currentOrigin = '';
 let logFile = '';
+let tray = null;
+let trayBalloonShown = false;
+let closeToTray = true;
+const trayState = { hasTrack: false, playing: false, title: '', artist: '', liked: false };
+
+function desktopSettingsFile() {
+  return path.join(app.getPath('userData'), 'desktop-settings.json');
+}
+
+function loadDesktopSettings() {
+  try {
+    const raw = fs.readFileSync(desktopSettingsFile(), 'utf8');
+    const j = JSON.parse(raw);
+    if (typeof j.closeToTray === 'boolean') closeToTray = j.closeToTray;
+  } catch {}
+}
+
+function saveDesktopSettings() {
+  try {
+    const file = desktopSettingsFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ closeToTray }, null, 2), 'utf8');
+  } catch {}
+}
+
+function broadcastDesktopSettings() {
+  try {
+    const wins = BrowserWindow.getAllWindows();
+    for (const w of wins) {
+      if (!w.isDestroyed()) w.webContents.send('desktop:settings', { closeToTray });
+    }
+  } catch {}
+}
+
+function showMainWindow() {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) {
+    if (currentOrigin) createWindow(currentOrigin);
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  win.focus();
+}
+
+function sendTrayCommand(command) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('tray:command', command);
+}
+
+function trayIcon() {
+  const png = path.join(APP_ROOT, 'build', 'icon.png');
+  const ico = path.join(APP_ROOT, 'build', 'icon.ico');
+  const candidates = IS_WIN ? [ico, png] : [png, ico];
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    let img = nativeImage.createFromPath(file);
+    if (img && !img.isEmpty()) {
+      const size = IS_WIN ? 16 : 22;
+      try {
+        const resized = img.resize({ width: size, height: size });
+        if (resized && !resized.isEmpty()) img = resized;
+      } catch {}
+      return img;
+    }
+  }
+  return nativeImage.createEmpty();
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const s = trayState;
+  const fullTrack = s.hasTrack ? `${s.title}${s.artist ? ' — ' + s.artist : ''}` : '当前没有播放歌曲';
+  const trackLine = fullTrack.length > 44 ? fullTrack.slice(0, 44) + '…' : fullTrack;
+  const menu = Menu.buildFromTemplate([
+    { label: '显示主窗口', click: () => showMainWindow() },
+    { type: 'separator' },
+    { label: trackLine, enabled: false },
+    { label: s.playing ? '⏸  暂停' : '▶  播放', enabled: s.hasTrack, click: () => sendTrayCommand('toggle-play') },
+    { label: '⏮  上一首', enabled: s.hasTrack, click: () => sendTrayCommand('prev') },
+    { label: '⏭  下一首', enabled: s.hasTrack, click: () => sendTrayCommand('next') },
+    { label: s.liked ? '♥  取消喜欢当前歌曲' : '♡  喜欢当前歌曲', enabled: s.hasTrack, click: () => sendTrayCommand('toggle-like') },
+    { type: 'separator' },
+    {
+      label: '关闭窗口时最小化到托盘（常驻后台）',
+      type: 'checkbox',
+      checked: closeToTray,
+      click: (item) => {
+        closeToTray = Boolean(item.checked);
+        saveDesktopSettings();
+        broadcastDesktopSettings();
+        rebuildTrayMenu();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '退出概念播放器',
+      click: () => {
+        quitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+  try {
+    tray.setToolTip(
+      s.hasTrack
+        ? `概念播放器 · ${s.playing ? '正在播放' : '已暂停'}：${s.title}${s.artist ? ' - ' + s.artist : ''}`
+        : '概念播放器 · 打开即听'
+    );
+  } catch {}
+}
+
+function createTray() {
+  if (tray) return;
+  try {
+    const img = trayIcon();
+    if (!img || img.isEmpty()) {
+      writeLog('[electron] 托盘图标文件缺失，跳过创建托盘\n');
+      return;
+    }
+    tray = new Tray(img);
+    tray.on('click', () => showMainWindow());
+    tray.on('double-click', () => showMainWindow());
+    rebuildTrayMenu();
+  } catch (e) {
+    writeLog(`[electron] 创建托盘失败: ${e.message}\n`);
+    tray = null;
+  }
+}
+
+function setupIpc() {
+  ipcMain.on('tray:state', (_event, state) => {
+    const st = state && typeof state === 'object' ? state : {};
+    trayState.hasTrack = Boolean(st.hasTrack);
+    trayState.playing = Boolean(st.playing);
+    trayState.liked = Boolean(st.liked);
+    trayState.title = String(st.title || '').slice(0, 120);
+    trayState.artist = String(st.artist || '').slice(0, 80);
+    rebuildTrayMenu();
+  });
+  ipcMain.handle('app:get-desktop-settings', () => ({ closeToTray }));
+  ipcMain.handle('app:set-close-to-tray', (_event, enabled) => {
+    closeToTray = Boolean(enabled);
+    saveDesktopSettings();
+    rebuildTrayMenu();
+    broadcastDesktopSettings();
+    return { closeToTray };
+  });
+  ipcMain.on('window:hide-to-tray', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+  });
+  ipcMain.on('window:show', () => showMainWindow());
+}
 
 function ensureLogFile() {
   if (logFile) return logFile;
@@ -191,6 +345,7 @@ function createWindow(origin) {
     icon: iconPath(),
     autoHideMenuBar: true,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -230,6 +385,23 @@ function createWindow(origin) {
       event.preventDefault();
     }
   });
+  win.on('close', (event) => {
+    if (quitting || !closeToTray) return;
+    event.preventDefault();
+    if (!win.isDestroyed()) {
+      win.hide();
+      if (IS_WIN && !trayBalloonShown && tray) {
+        trayBalloonShown = true;
+        try {
+          tray.displayBalloon({
+            iconType: 'info',
+            title: '概念播放器仍在后台运行',
+            content: '右键托盘图标可以播放 / 暂停、切歌或喜欢当前歌曲。',
+          });
+        } catch {}
+      }
+    }
+  });
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
   });
@@ -259,6 +431,8 @@ function setupMenu() {
 
 async function boot() {
   setupMenu();
+  loadDesktopSettings();
+  setupIpc();
 
   let origin = '';
   if (DEV_URL) {
@@ -270,6 +444,7 @@ async function boot() {
     origin = `http://127.0.0.1:${port}`;
   }
   createWindow(origin);
+  createTray();
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -277,10 +452,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    showMainWindow();
   });
 
   app.whenReady().then(() => {
@@ -291,6 +463,7 @@ if (!gotLock) {
     });
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0 && currentOrigin) createWindow(currentOrigin);
+      else showMainWindow();
     });
   });
 

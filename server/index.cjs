@@ -24,7 +24,7 @@ const DATA_DIR = process.env.KG_DATA_DIR || path.join(ROOT, 'data');
 const PORT = Number(process.env.PORT || 5088);
 const HOST = '127.0.0.1';
 const API_VERSION = '1.6.3';
-const APP_VERSION = (() => { try { return require('../package.json').version || '1.2.0'; } catch { return '1.2.0'; } })();
+const APP_VERSION = (() => { try { return require('../package.json').version || '1.3.0'; } catch { return '1.3.0'; } })();
 const UPDATE_REPO = process.env.KG_UPDATE_REPO || 'dawgnation1986/kugou-lite-player';
 const SESSION_FILE = path.join(DATA_DIR, 'session.json');
 
@@ -442,6 +442,7 @@ function normTrack(raw) {
 
   const albumId = String(raw.album_id || raw.AlbumID || base.album_id || album.album_id || album.id || '');
   const mixId = String(raw.mixsongid || raw.album_audio_id || raw.MixSongID || base.album_audio_id || raw.album_audio_id || '');
+  const fileId = String(raw.fileid ?? raw.file_id ?? raw.fileId ?? base.fileid ?? base.file_id ?? audio.fileid ?? audio.file_id ?? '');
   const privRaw = raw.privilege ?? audio.privilege_128 ?? raw.Privilege ?? raw.HQPrivilege ?? null;
   const privilege = privRaw === null || privRaw === undefined || privRaw === '' ? null : Number(privRaw);
   const vip = privilege !== null && !Number.isNaN(privilege) && privilege >= 10;
@@ -467,6 +468,7 @@ function normTrack(raw) {
     vip,
     privilege,
     mixId,
+    fileId,
   };
 }
 
@@ -1628,6 +1630,600 @@ app.post('/api/me/vip/claim', wrap(async (req, res) => {
   const ok = Boolean(body && body.status === 1);
   res.json({ ok, day, message: ok ? '已领取今日概念版 VIP' : errMsgOf(body, '领取失败，可能今天已经领过或账号受限') });
 }));
+
+
+// ---- 喜欢 / 红心 / 歌单多选 / 个人资料 / 场景电台 ----
+
+function likePlaylistOf(playlists) {
+  const list = Array.isArray(playlists) ? playlists : [];
+  return list.find((p) => p && p.name === '我喜欢') || list.find((p) => p && p.isMine && p.name === '我喜欢') || null;
+}
+
+async function fetchMyPlaylistsFresh() {
+  const { body } = await kgRaw('/user/playlist', { query: { page: 1, pagesize: 100 }, fresh: true });
+  if (!body || body.status !== 1) {
+    if (isLoginExpired(body)) clearAuth();
+    throw Object.assign(new Error(errMsgOf(body, '获取我的歌单失败')), { upstream: body });
+  }
+  const info = (body.data && (body.data.info || body.data.lists)) || [];
+  return info.map(normPlaylist).filter(Boolean);
+}
+
+async function fetchPlaylistTracks(listid, pagesize = 300) {
+  const { body } = await kgRaw('/playlist/track/all/new', {
+    method: 'POST',
+    body: { listid, page: 1, pagesize },
+    fresh: true,
+    timeout: 25000,
+  });
+  if (!body || (body.status !== undefined && Number(body.status) !== 1 && body.errcode !== 0)) {
+    return { ok: false, body, tracks: [], rawList: [] };
+  }
+  const d = body.data || {};
+  const rawList = d.songs || d.lists || d.info || d.songlist || d.list || (Array.isArray(d) ? d : []);
+  const arr = Array.isArray(rawList) ? rawList : [];
+  const tracks = normTracks(arr, pagesize);
+  // 尽量给每首歌补上 fileid（取消收藏/从歌单移除时需要）
+  for (let i = 0; i < tracks.length; i++) {
+    const raw = arr[i];
+    if (!tracks[i].fileId && raw && typeof raw === 'object') {
+      tracks[i].fileId = String(raw.fileid ?? raw.file_id ?? raw.fileId ?? (raw.audio_info && raw.audio_info.fileid) ?? (raw.base && raw.base.fileid) ?? '');
+    }
+  }
+  return { ok: true, body, tracks, rawList: arr };
+}
+
+app.get('/api/track/collect-count', wrap(async (req, res) => {
+  const mixId = String(req.query.mixId || req.query.mixsongid || '').trim();
+  if (!mixId || mixId === '0') return res.json({ ok: false, count: 0, countText: '' });
+  await ensureApi();
+  try {
+    const { body } = await kgRaw('/favorite/count', { query: { mixsongids: mixId }, fresh: true, timeout: 12000 });
+    const item = body && body.data && Array.isArray(body.data.list) ? body.data.list[0] : null;
+    const count = Number(item && item.count) || 0;
+    res.json({ ok: true, count, countText: String((item && item.count_text) || '').trim() });
+  } catch (e) {
+    res.json({ ok: false, count: 0, countText: '' });
+  }
+}));
+
+app.get('/api/me/likes', wrap(async (req, res) => {
+  if (!isLoggedIn()) return bad(res, 401, 'NOT_LOGGED_IN', '请先登录酷狗账号');
+  await ensureApi();
+  try {
+    const playlists = await fetchMyPlaylistsFresh();
+    const like = likePlaylistOf(playlists);
+    if (!like) {
+      return res.json({ ok: true, listid: '', name: '我喜欢', total: 0, items: [], hashes: [], fileMap: {} });
+    }
+    const r = await fetchPlaylistTracks(like.listid || like.id, 300);
+    const items = r.tracks.map((t) => ({ hash: t.hash, mixId: t.mixId, fileId: t.fileId, name: t.name, artist: t.artist }));
+    const fileMap = {};
+    for (const t of r.tracks) {
+      if (t.fileId) fileMap[t.hash.toUpperCase()] = t.fileId;
+      if (t.mixId && t.fileId) fileMap['M:' + t.mixId] = t.fileId;
+    }
+    res.json({
+      ok: true,
+      listid: like.listid || like.id,
+      name: like.name,
+      total: Number(like.songCount || items.length) || items.length,
+      items,
+      hashes: items.map((x) => x.hash).filter(Boolean),
+      fileMap,
+    });
+  } catch (e) {
+    if (isLoginExpired(e.upstream)) {
+      clearAuth();
+      return bad(res, 401, 'LOGIN_EXPIRED', '登录已过期，请重新登录');
+    }
+    bad(res, 502, 'UPSTREAM', e.message || '获取「我喜欢」歌单失败');
+  }
+}));
+
+app.post('/api/me/likes', wrap(async (req, res) => {
+  if (!isLoggedIn()) return bad(res, 401, 'NOT_LOGGED_IN', '请先登录酷狗账号');
+  await ensureApi();
+  const track = (req.body && req.body.track) || {};
+  const liked = Boolean(req.body && req.body.liked);
+  const fileIdHint = String((req.body && req.body.fileId) || track.fileId || '').trim();
+  if (!track.hash || !track.name) return bad(res, 400, 'BAD_REQUEST', '缺少歌曲信息');
+  try {
+    const playlists = await fetchMyPlaylistsFresh();
+    const like = likePlaylistOf(playlists);
+    if (!like) return res.json({ ok: false, code: 'NO_LIKE_PLAYLIST', message: '账号里没有找到「我喜欢」歌单，请先在酷狗客户端创建或登录一次' });
+    const listid = like.listid || like.id;
+    if (liked) {
+      const dataStr = [track.name, track.hash, track.albumId || '0', track.mixId || '0'].join('|');
+      const { body } = await kgRaw('/playlist/tracks/add', { query: { listid, data: dataStr }, fresh: true });
+      const ok = Boolean(body && body.status === 1);
+      if (!ok) {
+        const msg = errMsgOf(body, '喜欢失败，请稍后再试');
+        if (isLoginExpired(body)) { clearAuth(); return bad(res, 401, 'LOGIN_EXPIRED', '登录已过期，请重新登录'); }
+        return res.json({ ok: false, code: 'LIKE_FAILED', message: msg });
+      }
+      return res.json({ ok: true, liked: true, listid, name: like.name, message: '已喜欢，已同步到酷狗「我喜欢」' });
+    }
+    // 取消喜欢：找到对应的 fileid 再删
+    let fileId = fileIdHint;
+    if (!fileId) {
+      const r = await fetchPlaylistTracks(listid, 300);
+      const hit = r.tracks.find((t) => t.hash.toUpperCase() === String(track.hash).toUpperCase() || (track.mixId && t.mixId && String(t.mixId) === String(track.mixId)));
+      fileId = hit && hit.fileId ? hit.fileId : '';
+      if (!fileId && Array.isArray(r.rawList)) {
+        const rawHit = r.rawList.find((x) => x && (String(x.hash || '').toUpperCase() === String(track.hash).toUpperCase() || (track.mixId && String(x.mixsongid || x.album_audio_id || '') === String(track.mixId))));
+        if (rawHit) fileId = String(rawHit.fileid ?? rawHit.file_id ?? rawHit.fileId ?? '');
+      }
+    }
+    if (!fileId) {
+      return res.json({ ok: false, code: 'NO_FILE_ID', message: '没找到这首歌在「我喜欢」里的 fileid，可到酷狗客户端里取消' });
+    }
+    const { body } = await kgRaw('/playlist/tracks/del', { query: { listid, fileids: fileId }, fresh: true });
+    const ok = Boolean(body && (body.status === 1 || Number(body.errcode) === 0));
+    if (!ok) {
+      if (isLoginExpired(body)) { clearAuth(); return bad(res, 401, 'LOGIN_EXPIRED', '登录已过期，请重新登录'); }
+      return res.json({ ok: false, code: 'UNLIKE_FAILED', message: errMsgOf(body, '取消喜欢失败，请稍后再试') });
+    }
+    res.json({ ok: true, liked: false, listid, name: like.name, message: '已取消喜欢' });
+  } catch (e) {
+    if (isLoginExpired(e.upstream)) { clearAuth(); return bad(res, 401, 'LOGIN_EXPIRED', '登录已过期，请重新登录'); }
+    bad(res, 502, 'UPSTREAM', e.message || (liked ? '喜欢失败' : '取消喜欢失败'));
+  }
+}));
+
+app.post('/api/me/playlists/create', wrap(async (req, res) => {
+  if (!isLoggedIn()) return bad(res, 401, 'NOT_LOGGED_IN', '请先登录酷狗账号');
+  await ensureApi();
+  const name = String((req.body && req.body.name) || '').trim().slice(0, 40);
+  if (!name) return bad(res, 400, 'BAD_REQUEST', '歌单名不能为空');
+  const query = { name, list_create_userid: String(session.userid || ''), source: 1, type: 0 };
+  if (req.body && req.body.isPri) query.is_pri = 1;
+  const { body } = await kgRaw('/playlist/add', { query, fresh: true, timeout: 25000 });
+  const ok = Boolean(body && (body.status === 1 || Number(body.errcode) === 0));
+  if (!ok) {
+    if (isLoginExpired(body)) { clearAuth(); return bad(res, 401, 'LOGIN_EXPIRED', '登录已过期，请重新登录'); }
+    return res.json({ ok: false, code: 'CREATE_FAILED', message: errMsgOf(body, '新建歌单失败，请稍后再试') });
+  }
+  // 直接从上游响应找 listid，找不到就重新拉一遍歌单列表按名字匹配
+  let listid = '';
+  const d = body.data || {};
+  const direct = d.listid ?? d.specialid ?? d.list_id ?? (d.info && (d.info.listid ?? d.info.specialid)) ?? (d.data && (d.data.listid ?? d.data.specialid));
+  if (direct) listid = String(direct);
+  if (!listid) {
+    try {
+      const pls = await fetchMyPlaylistsFresh();
+      const hit = pls.find((x) => x.name === name) || null;
+      listid = hit ? String(hit.listid || hit.id || '') : '';
+    } catch {}
+  }
+  res.json({ ok: true, listid, name, message: '歌单已创建' });
+}));
+
+// 个人资料 / 会员 / 等级 / 勋章 汇总
+function vBool(...vals) {
+  for (const v of vals) {
+    if (v === undefined || v === null || v === '') continue;
+    if (typeof v === 'boolean') return v;
+    const n = Number(v);
+    if (Number.isFinite(n)) return n > 0;
+  }
+  return false;
+}
+
+function vNum(...vals) {
+  for (const v of vals) {
+    if (v === undefined || v === null || v === '') continue;
+    const n = Number(v);
+    if (Number.isFinite(n) && n !== 0) return n;
+  }
+  return 0;
+}
+
+function vExpireMs(...vals) {
+  for (const v of vals) {
+    if (v === undefined || v === null || v === '') continue;
+    let n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) {
+      if (typeof v === 'string') {
+        const t = Date.parse(v.replace(/-/g, '/'));
+        if (Number.isFinite(t)) return t;
+      }
+      continue;
+    }
+    if (n > 1e12) return Math.floor(n);
+    if (n > 1e9) return n * 1000;
+    if (n > 946684800 && n < 4102444800) return n * 1000;
+  }
+  return 0;
+}
+
+function collectVipEntries(body) {
+  const out = { main: [], busi: [] };
+  const visit = (o, depth) => {
+    if (!o || typeof o !== 'object' || depth > 7) return;
+    if (Array.isArray(o)) {
+      for (const it of o) visit(it, depth + 1);
+      return;
+    }
+    for (const [k, v] of Object.entries(o)) {
+      if (k === 'main_vip_list' && Array.isArray(v)) out.main.push(...v.filter((x) => x && typeof x === 'object'));
+      else if (k === 'busi_vip_list' && Array.isArray(v)) out.busi.push(...v.filter((x) => x && typeof x === 'object'));
+      else if (v && typeof v === 'object') visit(v, depth + 1);
+    }
+  };
+  visit(body, 0);
+  return out;
+}
+
+function normMainVip(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const brand = String(raw.brand || raw.brand_name || raw.vip_name || raw.name || '').trim();
+  const userType = Number(raw.user_type ?? raw.userType ?? raw.vip_type ?? raw.vipType ?? 0) || 0;
+  const yType = Number(raw.y_type ?? raw.yType ?? 0) || 0;
+  const active = vBool(raw.is_vip, raw.isvip, raw.is_valid, raw.isVip, raw.vip_status, raw.status);
+  const paid = vBool(raw.is_paid_vip, raw.is_paid, raw.isPaidVip, raw.pay_status);
+  const expireAt = vExpireMs(raw.vip_end_time, raw.vip_endtime, raw.m_y_endtime, raw.m_y_end_time, raw.vip_y_endtime, raw.y_end_time, raw.end_time, raw.expire_time, raw.vip_expire_time, raw.paid_vip_expire_time);
+  let label = '';
+  if (userType === 149) label = '双卡超级 VIP';
+  else if (userType === 21) label = '超级 VIP';
+  else if (userType === 13 || userType === 1 || userType === 2) label = brand || '豪华 VIP';
+  else if (userType === 6) label = '超级 VIP';
+  else if (active) label = brand || '酷狗 VIP';
+  let level = 0;
+  const brandLv = brand.match(/(?:VIP|会员)\s*(\d+)/i);
+  if (brandLv) level = Number(brandLv[1]) || 0;
+  if (!level) level = vNum(raw.svip_level, raw.vip_level, raw.level, raw.grade);
+  const score = vNum(raw.svip_score, raw.vip_score, raw.growth_value, raw.score);
+  return {
+    active,
+    paid,
+    brand,
+    label: label || brand || (active ? '酷狗 VIP' : '未开通'),
+    level: level || null,
+    score: score || null,
+    expireAt: expireAt || null,
+    year: yType === 1,
+    userType,
+    rawType: raw.product_type || raw.type || '',
+  };
+}
+
+function normConceptVip(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const product = String(raw.product_type || raw.productType || raw.type || 'svip').toLowerCase();
+  const active = vBool(raw.is_vip, raw.isvip, raw.isVip, raw.is_paid_vip, raw.vip_status, raw.status);
+  const paid = vBool(raw.is_paid_vip, raw.isPaidVip, raw.is_paid, raw.paid_status);
+  const yType = Number(raw.y_type ?? raw.yType ?? 0) || 0;
+  const level = vNum(raw.svip_level, raw.svipLevel, raw.vip_level, raw.level);
+  const score = vNum(raw.svip_score, raw.svipScore, raw.growth_value, raw.score);
+  const expireAt = vExpireMs(raw.paid_vip_expire_time, raw.vip_end_time, raw.expire_time, raw.end_time, raw.paid_vip_end_time, raw.vip_expire_time, raw.endtime, raw.expire_at);
+  let label = '';
+  if (product === 'svip') label = '概念版 VIP';
+  else if (product === 'tvip') label = '概念版 TVIP';
+  else if (product === 'wvip') label = '随心畅听包';
+  else label = String(raw.vip_name || raw.product_name || raw.name || '概念版 VIP');
+  const tag = !paid && active ? '试用/赠送' : (yType === 1 ? '年费' : '');
+  return {
+    active,
+    paid,
+    productType: product,
+    label,
+    tag,
+    level: level || null,
+    score: score || null,
+    expireAt: expireAt || null,
+    year: yType === 1,
+    quota: vNum(raw.vip_limit_quota) || null,
+  };
+}
+
+function normMedalItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = String(raw.name || raw.medal_name || raw.medalName || raw.title || '').trim();
+  const icon = fixImg(raw.smallPicV3 || raw.bigPicV3 || raw.defSmallPicNew || raw.defSmallPic || raw.defBigPicNew || raw.defBigPic || raw.icon_url || raw.icon || raw.img || raw.pic || '', 160);
+  if (!name && !icon) return null;
+  return {
+    id: String(raw.id ?? raw.medal_id ?? raw.medalId ?? ''),
+    name: name || '勋章',
+    levelAlias: String(raw.levelAlias || raw.level_alias || '').trim(),
+    type: String(raw.type || raw.classifyId || ''),
+    icon,
+    bigPic: fixImg(raw.bigPicV3 || raw.defBigPicNew || raw.defBigPic || raw.big_pic || '', 320),
+    desc: String(raw.wordV3 || raw.rollWord || raw.desc || raw.description || '').trim(),
+    expire: String(raw.exptime || raw.expire_time || '').trim(),
+    h5Url: String(raw.h5Url || raw.h5_url || '').trim(),
+    isNew: Number(raw.isNew ?? 0) === 1,
+  };
+}
+
+function pickMedalList(body) {
+  const out = [];
+  const seen = new Set();
+  const tryPush = (it) => {
+    const m = normMedalItem(it);
+    if (!m) return;
+    const key = m.id || (m.name + '|' + m.icon);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(m);
+  };
+  const visit = (o, depth) => {
+    if (!o || typeof o !== 'object' || depth > 6) return;
+    if (Array.isArray(o)) {
+      for (const it of o) {
+        if (it && typeof it === 'object' && (it.name || it.medal_name || it.medalName) && (it.smallPicV3 || it.bigPicV3 || it.defSmallPic || it.defBigPic || it.icon || it.icon_url || it.pic || it.img || it.small_pic || it.big_pic)) tryPush(it);
+        else visit(it, depth + 1);
+      }
+      return;
+    }
+    for (const k of ['list', 'medals', 'medal_list', 'user_medals', 'items', 'data']) {
+      if (o[k] && typeof o[k] === 'object') visit(o[k], depth + 1);
+    }
+  };
+  visit(body, 0);
+  return out.slice(0, 120);
+}
+
+app.get('/api/me/profile', wrap(async (req, res) => {
+  if (!isLoggedIn()) return bad(res, 401, 'NOT_LOGGED_IN', '请先登录酷狗账号');
+  await ensureApi();
+  const uid = String(session.userid || '');
+  const safe = (p) => p.then((r) => r).catch(() => null);
+  const [detailR, unionR, youthR, gradeR, medalTotalR, medalsR] = await Promise.all([
+    safe(kgRaw('/user/detail', { fresh: true, timeout: 12000 })),
+    safe(kgRaw('/user/batch/union/vipinfo/v1', { query: { useridlist: uid, product_type: 'svip' }, fresh: true, timeout: 15000 })),
+    safe(kgRaw('/youth/union/vip', { fresh: true, timeout: 12000 })),
+    safe(kgRaw('/user/grade/info', { fresh: true, timeout: 15000 })),
+    safe(kgRaw('/user/medal/total', { query: { userid: uid }, fresh: true, timeout: 12000 })),
+    safe(kgRaw('/user/medals', { query: { userid: uid }, fresh: true, timeout: 15000 })),
+  ]);
+
+  const anyUpstream = [detailR, unionR, youthR, gradeR].map((r) => r && r.body).filter(Boolean);
+  for (const b of anyUpstream) {
+    if (isLoginExpired(b)) {
+      clearAuth();
+      return bad(res, 401, 'LOGIN_EXPIRED', '登录已过期，请重新登录');
+    }
+  }
+
+  // 基础资料
+  let profile = session.profile || null;
+  const detailBody = detailR && detailR.body;
+  if (detailBody && detailBody.status === 1 && detailBody.data) {
+    const d = detailBody.data;
+    profile = {
+      userid: String(d.userid || uid),
+      nickname: String(d.nickname || d.username || '酷狗用户'),
+      avatar: fixImg(d.pic || d.avatar || d.img || d.avatar_url || '', 200),
+      signature: String(d.descri || d.signature || ''),
+      level: d.p_grade ?? d.level ?? null,
+      vipType: d.vip_type ?? null,
+      bgPic: fixImg(d.bg_pic || '', 900),
+      gender: d.sex ?? d.gender ?? null,
+      city: String(d.city || d.province || '').trim(),
+      age: d.age ?? null,
+      fans: d.fans_num ?? d.fans ?? null,
+      follows: d.follow_num ?? d.follows ?? null,
+      songCount: d.song_num ?? d.songcount ?? null,
+      playlistCount: d.playlist_count ?? d.list_count ?? null,
+    };
+    session.profile = profile;
+    scheduleSave();
+  } else if (profile) {
+    profile = { ...profile, gender: profile.gender ?? null, city: profile.city || '', age: profile.age ?? null };
+  }
+
+  // 会员
+  const unionBody = unionR && unionR.body;
+  const entries = collectVipEntries(unionBody);
+  const mainList = entries.main.map(normMainVip).filter(Boolean);
+  const busiList = entries.busi.map(normConceptVip).filter(Boolean);
+  let mainVip = mainList.find((x) => x.active) || null;
+  if (!mainVip && mainList.length) {
+    mainVip = mainList.find((x) => x.label && x.label.includes('超级')) || mainList.find((x) => x.label && x.label.includes('VIP')) || mainList[0];
+  }
+  if (mainVip && !mainVip.active) {
+    // 主站会员可能只给到期时间不给 is_vip，按到期时间兜底
+    if (mainVip.expireAt && mainVip.expireAt > Date.now()) mainVip = { ...mainVip, active: true, paid: mainVip.paid || true };
+  }
+  let conceptVip = busiList.find((x) => x.active) || null;
+  if (!conceptVip) {
+    // 兜底：/youth/union/vip
+    const yd = (youthR && youthR.body && youthR.body.data) || null;
+    if (yd && typeof yd === 'object') {
+      const yList = Array.isArray(yd.busi_vip_list) ? yd.busi_vip_list : (yd.busi_vip_list && typeof yd.busi_vip_list === 'object' ? Object.values(yd.busi_vip_list) : []);
+      const yNorm = yList.map(normConceptVip).filter(Boolean);
+      conceptVip = yNorm.find((x) => x.active) || null;
+      if (!conceptVip) {
+        const vt = Number(yd.vip_type ?? yd.vipType ?? 0) || 0;
+        const yActive = vBool(yd.is_vip, yd.isvip, yd.vip_status) || vt > 0;
+        if (yActive) {
+          const expireAt = vExpireMs(yd.vip_end_time, yd.end_time, yd.expire_time, yd.vip_expire_time, yd.paid_vip_expire_time);
+          const lvl = vNum(yd.svip_level, yd.vip_level);
+          const sc = vNum(yd.svip_score, yd.vip_score);
+          conceptVip = {
+            active: true,
+            paid: vBool(yd.is_paid_vip, yd.is_paid),
+            productType: 'svip',
+            label: vt === 6 ? '超级 VIP' : '概念版 VIP',
+            tag: vBool(yd.is_paid_vip) ? (Number(yd.y_type) === 1 ? '年费' : '') : '试用/赠送',
+            level: lvl || null,
+            score: sc || null,
+            expireAt: expireAt || null,
+            year: Number(yd.y_type) === 1,
+            quota: vNum(yd.vip_limit_quota) || null,
+          };
+        }
+      }
+    }
+  }
+  const mainActive = Boolean(mainVip && mainVip.active);
+  const conceptActive = Boolean(conceptVip && conceptVip.active);
+  const isVip = mainActive || conceptActive;
+  const allExpires = [conceptVip && conceptVip.expireAt, mainVip && mainVip.expireAt].filter((x) => Number.isFinite(x) && x > 0);
+  const expireAt = allExpires.length ? Math.max(...allExpires) : 0;
+  let label = '';
+  if (conceptActive && conceptVip) label = conceptVip.label;
+  else if (mainActive && mainVip) label = mainVip.label;
+  else if (isVip) label = '概念版 VIP';
+  const subLabels = [];
+  if (mainActive && mainVip && mainVip.label && mainVip.label !== label) subLabels.push(mainVip.label);
+  if (conceptActive && conceptVip && conceptVip.tag) subLabels.push(conceptVip.tag);
+  const vip = {
+    isVip,
+    label: isVip ? label : '未开通 VIP',
+    subLabel: subLabels.join(' · '),
+    level: (conceptVip && conceptVip.level) || (mainVip && mainVip.level) || null,
+    score: (conceptVip && conceptVip.score) || (mainVip && mainVip.score) || null,
+    expireAt: expireAt || null,
+    concept: conceptVip,
+    main: mainVip,
+    mainList,
+    busiList,
+    sourceOk: Boolean(unionBody && (unionBody.status === 1 || unionBody.errcode === 0)) || Boolean(youthR && youthR.body && youthR.body.status === 1),
+  };
+
+  // 听歌等级
+  let gradeRaw = (gradeR && gradeR.body && (gradeR.body.data || gradeR.body)) || null;
+  if (gradeRaw && gradeRaw.data && typeof gradeRaw.data === 'object' && !Array.isArray(gradeRaw.data)) gradeRaw = gradeRaw.data;
+  const gd = gradeRaw && typeof gradeRaw === 'object' ? gradeRaw : {};
+  const grade = {
+    ok: Boolean(gradeRaw),
+    p_grade: gd.p_grade ?? gd.grade ?? null,
+    p_current_point: gd.p_current_point ?? gd.current_point ?? null,
+    p_grade_point: gd.p_grade_point ?? null,
+    p_next_grade: gd.p_next_grade ?? gd.next_grade ?? null,
+    p_next_grade_point: gd.p_next_grade_point ?? gd.next_grade_point ?? null,
+    d_sec: gd.d_sec ?? null,
+    duration: gd.duration ?? gd.listen_duration ?? null,
+  };
+
+  // 勋章
+  const mt = medalTotalR && medalTotalR.body;
+  let medalTotal = 0;
+  const mtData = mt && (mt.data || mt);
+  if (mtData && typeof mtData === 'object') {
+    medalTotal = vNum(mtData.medal_total, mtData.total, mtData.count);
+  }
+  const medals = pickMedalList(medalsR && medalsR.body);
+  if (!medalTotal && medals.length) medalTotal = medals.length;
+
+  res.json({
+    ok: true,
+    profile: profile || { userid: uid, nickname: '酷狗用户', avatar: '', signature: '', level: null },
+    vip,
+    grade,
+    medals: {
+      total: medalTotal || medals.length,
+      received: medals.length,
+      list: medals,
+      ok: Boolean(mt || medals.length),
+    },
+    refreshedAt: Date.now(),
+  });
+}));
+
+// ---- 概念版免费听 · 场景电台 / 红心 Radio / 小众 Radio ----
+
+const radioSceneCache = { at: 0, list: [] };
+
+app.get('/api/radio/scenes', wrap(async (req, res) => {
+  if (radioSceneCache.list.length && Date.now() - radioSceneCache.at < 10 * 60 * 1000) {
+    return res.json({ ok: true, scenes: radioSceneCache.list, cached: true });
+  }
+  await ensureApi();
+  const { body } = await kgRaw('/ai/free/scene', { fresh: true, timeout: 15000 });
+  if (!body || body.status !== 1) return bad(res, 502, 'SCENE_FAILED', errMsgOf(body, '获取场景电台失败'));
+  const raw = (body.data && body.data.scenes) || [];
+  const scenes = (Array.isArray(raw) ? raw : []).map((s, idx) => ({
+    key: String(s.scene_key || s.scene_id || s.scene_name || idx),
+    id: s.scene_id ?? s.scene_key ?? '',
+    name: String(s.scene_name || s.name || '电台').trim(),
+    tagid: String(s.tagid ?? s.tag_id ?? ''),
+    icon: fixImg(s.icon_url || s.icon || '', 200),
+    homeIcon: fixImg(s.home_icon_url || s.home_icon || s.icon_url || '', 200),
+    raw: s,
+  })).filter((s) => s.name);
+  radioSceneCache.at = Date.now();
+  radioSceneCache.list = scenes;
+  res.json({ ok: true, scenes });
+}));
+
+async function enrichRadioTracks(tracks, needDetail) {
+  const list = Array.isArray(tracks) ? tracks : [];
+  const targets = list.slice(0, 8);
+  await Promise.allSettled(targets.map(async (t) => {
+    if (!t || !t.hash) return;
+    const miss = !t.cover || !t.album || !t.duration || !t.artistId;
+    if (!miss && !needDetail) return;
+    try {
+      const { body: sb } = await kgRaw('/search', { query: { keywords: `${t.artist} ${t.name}`.trim(), page: 1, pagesize: 3, type: 'song' }, fresh: true, timeout: 8000 });
+      const hitRaw = (sb && sb.data && sb.data.lists) || [];
+      const hit = hitRaw.map((x) => normTrack(x)).find((x) => x && x.hash.toLowerCase() === t.hash.toLowerCase());
+      if (hit) {
+        t.album = t.album || hit.album;
+        t.duration = t.duration || hit.duration;
+        t.cover = t.cover || hit.cover;
+        t.albumId = t.albumId || hit.albumId;
+        t.artistId = t.artistId || hit.artistId;
+        t.vip = hit.vip;
+        t.privilege = hit.privilege;
+        t.mixId = t.mixId || hit.mixId;
+        t.fileId = t.fileId || hit.fileId;
+      }
+    } catch {}
+  }));
+  return list;
+}
+
+app.get('/api/radio/songs', wrap(async (req, res) => {
+  await ensureApi();
+  const tagid = String(req.query.tagid || '').trim();
+  const pagesize = Math.min(30, Math.max(1, Number(req.query.pagesize) || 8));
+  if (!tagid) return bad(res, 400, 'BAD_REQUEST', '缺少 tagid');
+  const scene = radioSceneCache.list.find((s) => s.tagid === tagid) || null;
+  const { body } = await kgRaw('/ai/free/scene/song', { query: { tagid, pagesize }, fresh: true, timeout: 20000 });
+  if (!body || body.status !== 1) return bad(res, 502, 'RADIO_FAILED', errMsgOf(body, '获取场景电台歌曲失败'));
+  const d = body.data || {};
+  let tracks = normTracks(d.list || d.songs || d.song_list || [], pagesize);
+  tracks = await enrichRadioTracks(tracks, true);
+  res.json({
+    ok: true,
+    kind: 'scene',
+    tagid,
+    scene: scene ? { name: scene.name, tagid: scene.tagid, icon: scene.icon } : null,
+    tracks,
+    isEnd: Boolean(d.is_end),
+    timestamp: Date.now(),
+  });
+}));
+
+app.get('/api/radio/radio', wrap(async (req, res) => {
+  await ensureApi();
+  const mode = String(req.query.mode || 'normal').toLowerCase() === 'small' ? 'small' : 'normal';
+  const action = String(req.query.action || 'login').trim() || 'login';
+  const query = { action, mode };
+  for (const k of ['hash', 'songid', 'playtime', 'remain_songcnt', 'cur_mark', 'level']) {
+    if (req.query[k] !== undefined && req.query[k] !== '') query[k] = String(req.query[k]);
+  }
+  const { body } = await kgRaw('/ai/free/radio/song', { query, fresh: true, timeout: 22000 });
+  if (!body || body.status !== 1) return bad(res, 502, 'RADIO_FAILED', errMsgOf(body, '获取电台歌曲失败'));
+  const d = body.data || {};
+  const rawList = d.song_list || d.songs || d.list || [];
+  let tracks = normTracks(rawList, 20);
+  tracks = await enrichRadioTracks(tracks, true);
+  res.json({
+    ok: true,
+    kind: mode === 'small' ? 'small' : 'normal',
+    mode,
+    title: mode === 'small' ? '小众 Radio' : '红心 Radio',
+    curMark: d.cur_mark ?? d.curMark ?? '',
+    remain: d.remain_songcnt ?? null,
+    tracks,
+    timestamp: Date.now(),
+  });
+}));
+
 
 // ---- 通用透传：直接调用 KuGouMusicApi 的任意 GET 接口 ----
 

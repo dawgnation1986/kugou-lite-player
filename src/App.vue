@@ -20,6 +20,49 @@ const standalone = computed(() => Boolean(route.meta.standalone))
 const immersive = computed(() => Boolean(route.meta.immersive))
 const bare = computed(() => standalone.value || immersive.value)
 const scrollRef = ref<HTMLElement | null>(null)
+let offTrayCommand: null | (() => void) = null
+let offDesktopSettings: null | (() => void) = null
+
+function desktopBridge(): any {
+  return (window as any).kgDesktop || null
+}
+
+function syncTrayState() {
+  const bridge = desktopBridge()
+  if (!bridge || typeof bridge.updateTrayState !== 'function') return
+  const t = player.currentTrack
+  bridge.updateTrayState({
+    hasTrack: Boolean(t),
+    playing: Boolean(player.playing),
+    title: t?.name || '',
+    artist: t?.artist || '',
+    liked: t ? user.isLiked(t) : false,
+  })
+}
+
+async function trayToggleLike() {
+  const t = player.currentTrack
+  if (!t) return
+  if (!user.loggedIn) {
+    ui.toast('请先登录酷狗账号，再喜欢歌曲', 'info')
+    return
+  }
+  const r = await user.toggleLike(t)
+  if (r.ok) {
+    ui.toast(r.liked ? `已喜欢「${t.name}」，同步到酷狗「我喜欢」` : `已取消喜欢「${t.name}」`, 'success', 1900)
+  } else if (r.message && r.message !== 'NOT_LOGGED_IN') {
+    ui.toast(r.message, 'error', 3200)
+  }
+  syncTrayState()
+}
+
+function handleTrayCommand(command: string) {
+  if (command === 'toggle-play') player.togglePlay()
+  else if (command === 'prev') player.prev()
+  else if (command === 'next') player.next()
+  else if (command === 'toggle-like') trayToggleLike()
+  else if (command === 'show-window') desktopBridge()?.showWindow?.()
+}
 
 /** 让同一路由下的参数变化（搜索词、歌单 id、tab）重新挂载视图，其它 query 变化不闪烁 */
 const viewKey = computed(() => {
@@ -95,16 +138,42 @@ watch(
   () => syncTitle()
 )
 
+watch(
+  () =>
+    [
+      player.playing,
+      player.currentTrack?.hash || '',
+      player.currentTrack?.name || '',
+      player.currentTrack?.artist || '',
+      player.currentTrack ? user.isLiked(player.currentTrack) : false,
+      player.queue.length > 0,
+      user.loggedIn,
+    ] as const,
+  () => syncTrayState()
+)
+
 onMounted(async () => {
   ui.init()
   player.init()
   window.addEventListener('keydown', onKeydown)
   syncTitle()
+  const bridge = desktopBridge()
+  if (bridge && typeof bridge.onTrayCommand === 'function') {
+    offTrayCommand = bridge.onTrayCommand(handleTrayCommand)
+  }
+  if (bridge && typeof bridge.onDesktopSettings === 'function') {
+    offDesktopSettings = bridge.onDesktopSettings((s: any) => {
+      if (s && typeof s.closeToTray === 'boolean') ui.applyDesktopCloseToTray(s.closeToTray)
+    })
+  }
+  syncTrayState()
   await user.init()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  if (offTrayCommand) offTrayCommand()
+  if (offDesktopSettings) offDesktopSettings()
 })
 </script>
 

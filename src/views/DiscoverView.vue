@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { CalendarDays, Play, RefreshCw, TriangleAlert } from 'lucide-vue-next'
-import { api, type HomeData } from '@/api'
+import { api, type HomeData, type RadioScene } from '@/api'
 import CoverImage from '@/components/CoverImage.vue'
 import SectionHeader from '@/components/SectionHeader.vue'
 import PlaylistCard from '@/components/PlaylistCard.vue'
@@ -18,6 +18,7 @@ const player = usePlayerStore()
 const ui = useUiStore()
 
 const data = ref<HomeData | null>(null)
+const scenes = ref<RadioScene[]>([])
 const loading = ref(true)
 const error = ref('')
 
@@ -31,10 +32,21 @@ const picks = computed(() => {
   return { title: d.picks.title || '为你精选', tracks: (d.picks.tracks || []).slice(0, 10) }
 })
 
+function radioSub(s: RadioScene): string {
+  if (s.key === 'red_heart_radio' || s.tagid === '-1') return '你的红心与常听'
+  if (s.key === 'niche_radio' || s.tagid === '-2') return '绕开热歌榜'
+  return '场景电台 · 免费听'
+}
+
+function openRadio(s: RadioScene) {
+  router.push({ name: 'radio', query: { tagid: s.key } })
+}
+
 async function load() {
   loading.value = true
   error.value = ''
   const ctrl = new AbortController()
+  const scenesPromise = api.radioScenes().then((r) => { scenes.value = (r.scenes || []).slice(0, 10) }).catch(() => {})
   try {
     data.value = await api.home(ctrl.signal)
   } catch (e: any) {
@@ -43,6 +55,7 @@ async function load() {
   } finally {
     if (!ctrl.signal.aborted) loading.value = false
   }
+  await scenesPromise
 }
 
 function playDaily(index = 0) {
@@ -124,6 +137,23 @@ onMounted(load)
               <span class="hs-artist">— {{ t.artist }}</span>
             </button>
           </div>
+        </div>
+      </section>
+
+      <!-- 场景电台 -->
+      <section v-if="scenes.length" class="sec">
+        <SectionHeader title="场景电台 · 免费听" subtitle="红心 Radio、小众 Radio、专注 / 运动 / 睡前，点开直接开播" to="/radio" link-text="全部电台" />
+        <div class="radio-grid">
+          <button v-for="s in scenes" :key="s.key" class="radio-card" type="button" :title="s.name" @click="openRadio(s)">
+            <span class="rc-icon">
+              <img v-if="s.icon" :src="s.icon" alt="" loading="lazy" draggable="false" />
+              <span v-else class="rc-icon-fallback">FM</span>
+            </span>
+            <span class="rc-text">
+              <span class="rc-name truncate">{{ s.name }}</span>
+              <span class="rc-sub truncate">{{ radioSub(s) }}</span>
+            </span>
+          </button>
         </div>
       </section>
 
@@ -296,6 +326,68 @@ onMounted(load)
   max-width: 120px;
 }
 
+.radio-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.radio-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 11px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  text-align: left;
+  transition: border-color 0.13s var(--ease), background-color 0.13s var(--ease), transform 0.13s var(--ease), box-shadow 0.13s var(--ease);
+}
+.radio-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong, var(--border));
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+.rc-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  overflow: hidden;
+  flex: none;
+  background: var(--surface-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.rc-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.rc-icon-fallback {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-text);
+  letter-spacing: 0.03em;
+}
+.rc-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.rc-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.rc-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
 /* Sections */
 .sec {
   margin-bottom: 28px;
@@ -361,6 +453,9 @@ onMounted(load)
   .sk-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
+  .radio-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 @media (max-width: 1080px) {
   .bottom-grid {
@@ -385,6 +480,9 @@ onMounted(load)
   }
   .pl-grid,
   .sk-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .radio-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
