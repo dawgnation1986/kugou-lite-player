@@ -1129,10 +1129,16 @@ function parseReleaseAtom(xml) {
     const pick = (re) => { const m = entry.match(re); return m ? m[1] : ''; };
     const title = decodeXml(pick(/<title[^>]*>([\s\S]*?)<\/title>/i)).trim();
     const linkM = entry.match(/<link[^>]*rel=["']alternate["'][^>]*href=["']([^"']+)["']/i) || entry.match(/<link[^>]*href=["']([^"']+)["']/i);
+    const link = linkM ? decodeXml(linkM[1]) : '';
+    const id = decodeXml(pick(/<id>([\s\S]*?)<\/id>/i)).trim();
+    let tag = '';
+    const tagM = link.match(/\/releases\/tag\/([^\/?#]+)/i);
+    if (tagM) tag = decodeURIComponent(tagM[1]);
+    if (!tag) { const idPart = id.split('/').pop() || ''; if (/^v?\d+(?:\.\d+)*/i.test(idPart)) tag = idPart; }
+    if (!tag) { const tm = title.match(/v?\d+(?:\.\d+)+/i); tag = tm ? (title.startsWith('v') ? `v${normVersion(tm[0])}` : tm[0]) : title; }
     const updated = pick(/<updated>([\s\S]*?)<\/updated>/i).trim();
-    const content = entries && stripHtml(pick(/<content[^>]*>([\s\S]*?)<\/content>/i));
-    const id = pick(/<id>([\s\S]*?)<\/id>/i).trim();
-    return { tag: title, version: normVersion(title || (id.split('/').pop() || '')), htmlUrl: linkM ? decodeXml(linkM[1]) : '', updated, notes: content.slice(0, 1200) };
+    const content = stripHtml(decodeXml(pick(/<content[^>]*>([\s\S]*?)<\/content>/i))).replace(/\s+/g, ' ').trim();
+    return { tag, version: normVersion(tag), title, htmlUrl: link, updated, notes: content.slice(0, 1200) };
   }).filter((e) => e.version);
 }
 function atomUrl() {
@@ -1223,15 +1229,13 @@ async function resolveRelease(routeId = 'auto', opts = {}) {
   const assetName = `KugouLitePlayer-${latest.version}-win-x64.zip`;
   const assetUrl = latest.tag ? `https://github.com/${UPDATE_REPO}/releases/download/${encodeURIComponent(latest.tag)}/${assetName}` : '';
   const existing = assetName ? path.join(UPDATE_DIR, assetName) : '';
-  res_existing: {
-    if (existing && fs.existsSync(existing)) {
-      try {
-        const st = fs.statSync(existing);
-        return { ...base, hasUpdate, latestVersion: latest.version, tag: latest.tag, assetName, assetUrl, notes: latest.notes, updated: latest.updated, htmlUrl: latest.htmlUrl || base.htmlUrl, existing: { fileName: assetName, size: st.size, path: existing } };
-      } catch {}
-    }
+  if (existing && fs.existsSync(existing)) {
+    try {
+      const st = fs.statSync(existing);
+      return { ...base, hasUpdate, latestVersion: latest.version, tag: latest.tag, title: latest.title, assetName, assetUrl, notes: latest.notes, updated: latest.updated, htmlUrl: latest.htmlUrl || base.htmlUrl, existing: { fileName: assetName, size: st.size, path: existing } };
+    } catch {}
   }
-  return { ...base, hasUpdate, latestVersion: latest.version, tag: latest.tag, assetName, assetUrl, notes: latest.notes, updated: latest.updated, htmlUrl: latest.htmlUrl || base.htmlUrl, existing: null };
+  return { ...base, hasUpdate, latestVersion: latest.version, tag: latest.tag, title: latest.title, assetName, assetUrl, notes: latest.notes, updated: latest.updated, htmlUrl: latest.htmlUrl || base.htmlUrl, existing: null };
 }
 
 app.get('/api/update/routes', wrap(async (req, res) => {
