@@ -17,12 +17,12 @@
     "dist:win": "vite build && electron-builder --win zip --x64"
   },
   "dependencies": {
-    "@fontsource/noto-serif-sc": "^6.0.1",
     "adm-zip": "^0.7.2",
     "express": "^4.21.2"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^6.0.1",
+    "@fontsource/noto-serif-sc": "^6.0.1",
     "@vitejs/plugin-vue": "^6.1.2",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
