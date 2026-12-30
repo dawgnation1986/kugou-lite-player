@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { AudioLines, Heart, Loader2, Maximize2, Pause, Play, Repeat, SkipBack, SkipForward } from 'lucide-vue-next'
+import { AudioLines, Heart, Loader2, Maximize2 } from 'lucide-vue-next'
 import CoverImage from '@/components/CoverImage.vue'
+import LxIcon from '@/components/LxIcon.vue'
 import { formatDuration } from '@/utils/format'
 import { usePlayerStore } from '@/stores/player'
 import { useUserStore } from '@/stores/user'
@@ -17,6 +18,12 @@ const track = computed(() => player.currentTrack)
 const isLocal = computed(() => track.value?.source === 'local')
 const liked = computed(() => (track.value && !isLocal.value ? user.isLiked(track.value) : false))
 const likeBusy = computed(() => (track.value ? user.isLikeBusy(track.value) : false))
+const modeIcon = computed(() => {
+  if (player.mode === 'repeat') return 'list-loop'
+  if (player.mode === 'repeat-one') return 'single-loop'
+  if (player.mode === 'shuffle') return 'list-random'
+  return 'list-order'
+})
 
 function desktopBridge(): any {
   return (window as any).kgDesktop || null
@@ -103,15 +110,14 @@ onBeforeUnmount(() => {
 
         <div class="mini-controls">
           <button class="mini-ctrl" type="button" title="上一首" @click="player.prev()">
-            <SkipBack :size="22" fill="currentColor" :stroke-width="1" />
+            <LxIcon name="prevMusic" :size="24" />
           </button>
           <button class="mini-play" type="button" :title="player.playing ? '暂停' : '播放'" @click="player.togglePlay()">
             <Loader2 v-if="player.loadingTrack" :size="24" class="spin" />
-            <Pause v-else-if="player.playing" :size="24" fill="currentColor" :stroke-width="0" />
-            <Play v-else :size="24" fill="currentColor" :stroke-width="0" style="margin-left: 2px" />
+            <LxIcon v-else :name="player.playing ? 'pause' : 'play'" :size="25" />
           </button>
           <button class="mini-ctrl" type="button" title="下一首" @click="player.next()">
-            <SkipForward :size="22" fill="currentColor" :stroke-width="1" />
+            <LxIcon name="nextMusic" :size="24" />
           </button>
         </div>
 
@@ -129,7 +135,7 @@ onBeforeUnmount(() => {
           </button>
           <span class="mini-quality">{{ isLocal ? '本地文件' : player.qualityLabel || '标准音质' }}</span>
           <button class="mini-tool icon-only" type="button" title="切换播放模式" @click="player.cycleMode()">
-            <Repeat :size="16" />
+            <LxIcon :name="modeIcon" :size="18" />
           </button>
         </div>
       </div>

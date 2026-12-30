@@ -407,14 +407,20 @@ async function ensureApi() {
 }
 
 async function ensureDevice() {
-  if (session.dfid) return;
-  try {
-    const { body } = await kgRaw('/register/dev', { fresh: true });
-    if (body && body.data && body.data.dfid) {
-      session.dfid = String(body.data.dfid);
-      saveSessionNow();
-    }
-  } catch {}
+  if (session.dfid && session.dfid !== 'undefined' && session.dfid !== 'null') return;
+  session.dfid = '';
+  for (let i = 0; i < 3; i++) {
+    try {
+      const { body } = await kgRaw('/register/dev', { fresh: true });
+      const dfid = body && body.data && (body.data.dfid || (body.data.data && body.data.data.dfid));
+      if (dfid && String(dfid) !== 'undefined') {
+        session.dfid = String(dfid);
+        saveSessionNow();
+        return;
+      }
+    } catch {}
+    await new Promise(r => setTimeout(r, 400));
+  }
 }
 
 // ---------------------------------------------------------------------------

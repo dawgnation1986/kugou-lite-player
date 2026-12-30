@@ -34,6 +34,7 @@ import {
 } from 'lucide-vue-next'
 import { api, type CommentItem, type Track } from '@/api'
 import CoverImage from '@/components/CoverImage.vue'
+import LxIcon from '@/components/LxIcon.vue'
 import QueueList from '@/components/QueueList.vue'
 import { findActiveLine, parseLyrics, type LyricLine, type LyricWord } from '@/utils/lrc'
 import { formatCount, formatDuration } from '@/utils/format'
@@ -117,10 +118,10 @@ const qualityText = computed(() => {
 
 const modeLabel = computed(() => `播放模式：${playModeLabel(player.mode)}（点击切换）`)
 const modeIcon = computed(() => {
-  if (player.mode === 'repeat') return Repeat
-  if (player.mode === 'repeat-one') return Repeat1
-  if (player.mode === 'shuffle') return Shuffle
-  return ListOrdered
+  if (player.mode === 'repeat') return 'list-loop'
+  if (player.mode === 'repeat-one') return 'single-loop'
+  if (player.mode === 'shuffle') return 'list-random'
+  return 'list-order'
 })
 const volumeIcon = computed(() => {
   if (player.muted || player.volume <= 0) return VolumeX
@@ -148,6 +149,15 @@ function onSeek(e: Event) {
 function onVolume(e: Event) {
   const v = Number((e.target as HTMLInputElement).value)
   if (Number.isFinite(v)) player.setVolume(v)
+}
+
+function locateLyrics() {
+  if (activeIndex.value < 0) return
+  scrollToIndex(activeIndex.value)
+}
+
+function goEqualizer() {
+  router.push({ path: '/settings', query: { tab: 'playback' } })
 }
 
 function exitImmersive() {
@@ -513,12 +523,12 @@ onBeforeUnmount(() => {
         </button>
         <div class="pv-top-actions">
           <button class="pv-ghost-btn" :class="{ active: commentsOpen }" type="button" title="查看歌曲评论" @click="toggleComments">
-            <MessageCircle :size="15" />
+            <LxIcon name="comment" :size="15" />
             评论
             <span v-if="commentTotal > 0" class="pv-count tabular">{{ formatCount(commentTotal) }}</span>
           </button>
           <button class="pv-ghost-btn" type="button" title="添加到歌单" @click="openPlaylistModal">
-            <ListPlus :size="15" />
+            <LxIcon name="add-2" :size="17" />
             添加到歌单
           </button>
           <div class="pv-more-wrap">
@@ -718,88 +728,129 @@ onBeforeUnmount(() => {
         </section>
       </main>
 
-      <!-- 底栏：进度 + 播放控制 -->
+      <!-- 底栏：LX Music 风格播放控制 -->
       <footer class="pv-bottom">
-        <div class="pv-progress">
-          <span class="pv-time tabular">{{ formatDuration(player.currentTime) }}</span>
-          <input
-            class="pv-slider"
-            type="range"
-            min="0"
-            :max="player.duration > 0 ? player.duration : 1"
-            step="0.1"
-            :value="progressValue"
-            :style="{ '--p': progressPct + '%' }"
-            aria-label="播放进度"
-            @input="onSeek"
-          />
-          <span class="pv-time tabular">{{ formatDuration(player.currentTime ? player.duration : 0) }}</span>
-        </div>
-        <div class="pv-ctrls">
-          <div class="pv-ctrls-side is-left">
-            <button class="pv-icon-btn" type="button" :title="modeLabel" @click="player.cycleMode()">
-              <component :is="modeIcon" :size="18" />
-            </button>
-            <span class="pv-mode-label">{{ playModeLabel(player.mode) }}</span>
+        <div class="pv-bottom-main">
+          <div class="pv-tool-row">
+            <div class="pv-tools">
+              <button
+                class="pv-tool-btn"
+                type="button"
+                title="定位到当前歌词"
+                :disabled="!lines.length || activeIndex < 0"
+                @click="locateLyrics"
+              >
+                <LxIcon name="text" :size="17" />
+              </button>
+              <button
+                class="pv-tool-btn"
+                :class="{ active: commentsOpen }"
+                type="button"
+                :title="commentsOpen ? '关闭评论' : '查看歌曲评论'"
+                @click="toggleComments"
+              >
+                <LxIcon name="comment" :size="17" />
+                <span v-if="commentTotal" class="pv-tool-count tabular">{{ formatCount(commentTotal) }}</span>
+              </button>
+              <button class="pv-tool-btn" type="button" title="添加到歌单" @click="openPlaylistModal">
+                <LxIcon name="add-2" :size="18" />
+              </button>
+              <button class="pv-tool-btn" type="button" title="均衡器与音效设置" @click="goEqualizer">
+                <LxIcon name="audio-wave" :size="17" />
+              </button>
+              <button class="pv-tool-btn" type="button" :title="modeLabel" @click="player.cycleMode()">
+                <LxIcon :name="modeIcon" :size="19" />
+                <span class="pv-tool-label">{{ playModeLabel(player.mode) }}</span>
+              </button>
+              <button
+                class="pv-tool-btn pv-vol-btn"
+                type="button"
+                :title="player.muted ? '取消静音' : '静音'"
+                @click="player.toggleMute()"
+              >
+                <component :is="volumeIcon" :size="17" />
+              </button>
+              <input
+                class="pv-slider pv-vol"
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                :value="player.muted ? 0 : player.volume"
+                :style="{ '--p': volPct + '%' }"
+                aria-label="音量"
+                @input="onVolume"
+              />
+            </div>
+            <div class="pv-tools-extra">
+              <span v-if="player.trial" class="pv-trial-pill" title="当前只能播放试听片段">试听</span>
+              <button
+                class="pv-quality-pill"
+                type="button"
+                :title="`当前音质：${qualityText}（点击去设置里修改）`"
+                @click="router.push('/settings')"
+              >
+                {{ qualityText }}
+              </button>
+            </div>
           </div>
-
-          <div class="pv-ctrls-center">
-            <button
-              class="pv-icon-btn pv-skip"
-              type="button"
-              title="上一首 (Ctrl + ←)"
-              :disabled="!player.queue.length"
-              @click="player.prev()"
-            >
-              <SkipBack :size="22" fill="currentColor" :stroke-width="1.2" />
-            </button>
-            <button
-              class="pv-play-btn"
-              type="button"
-              :title="player.playing ? '暂停 (空格)' : '播放 (空格)'"
-              :disabled="!player.queue.length && !track"
-              @click="player.togglePlay()"
-            >
-              <Loader2 v-if="player.loadingTrack" :size="21" class="spin" />
-              <Pause v-else-if="player.playing" :size="21" fill="currentColor" :stroke-width="0" />
-              <Play v-else :size="21" fill="currentColor" :stroke-width="0" class="pv-play-glyph" />
-            </button>
-            <button
-              class="pv-icon-btn pv-skip"
-              type="button"
-              title="下一首 (Ctrl + →)"
-              :disabled="!player.queue.length"
-              @click="player.next()"
-            >
-              <SkipForward :size="22" fill="currentColor" :stroke-width="1.2" />
-            </button>
-          </div>
-
-          <div class="pv-ctrls-side is-right">
-            <span v-if="player.trial" class="pv-trial-pill" title="当前只能播放试听片段">试听</span>
-            <button
-              class="pv-quality-pill"
-              type="button"
-              :title="`当前音质：${qualityText}（点击去设置里修改）`"
-              @click="router.push('/settings')"
-            >
-              {{ qualityText }}
-            </button>
-            <button class="pv-icon-btn" type="button" :title="player.muted ? '取消静音' : '静音'" @click="player.toggleMute()">
-              <component :is="volumeIcon" :size="18" />
-            </button>
+          <div class="pv-progress-line">
             <input
-              class="pv-slider pv-vol"
+              class="pv-slider pv-progress-slider"
               type="range"
               min="0"
-              max="1"
-              step="0.01"
-              :value="player.muted ? 0 : player.volume"
-              :style="{ '--p': volPct + '%' }"
-              aria-label="音量"
-              @input="onVolume"
+              :max="player.duration > 0 ? player.duration : 1"
+              step="0.1"
+              :value="progressValue"
+              :style="{ '--p': progressPct + '%' }"
+              aria-label="播放进度"
+              @input="onSeek"
             />
           </div>
+          <div class="pv-progress-meta">
+            <span class="pv-status">
+              <span class="pv-status-dot" :class="{ on: player.playing }"></span>
+              {{ player.playing ? '播放中' : '已暂停' }}
+              <template v-if="player.queue.length"> · 第 {{ Math.max(player.currentIndex, 0) + 1 }} / {{ player.queue.length }} 首</template>
+            </span>
+            <span class="tabular">{{ formatDuration(player.currentTime) }} / {{ formatDuration(track ? player.duration : 0) }}</span>
+          </div>
+        </div>
+
+        <div class="pv-play-controls" aria-label="播放控制">
+          <button
+            class="pv-big-btn"
+            type="button"
+            title="上一首 (Ctrl + ←)"
+            :disabled="!player.queue.length"
+            @click="player.prev()"
+          >
+            <LxIcon name="prevMusic" :size="38" />
+          </button>
+          <button
+            class="pv-big-btn is-play"
+            type="button"
+            :title="player.playing ? '暂停 (空格)' : '播放 (空格)'"
+            :disabled="!player.queue.length && !track"
+            @click="player.togglePlay()"
+          >
+            <Loader2 v-if="player.loadingTrack" :size="26" class="spin" />
+            <LxIcon
+              v-else
+              :name="player.playing ? 'pause' : 'play'"
+              :size="46"
+              :class="{ 'pv-play-glyph': !player.playing }"
+            />
+          </button>
+          <button
+            class="pv-big-btn"
+            type="button"
+            title="下一首 (Ctrl + →)"
+            :disabled="!player.queue.length"
+            @click="player.next()"
+          >
+            <LxIcon name="nextMusic" :size="38" />
+          </button>
         </div>
       </footer>
 
@@ -1250,38 +1301,122 @@ onBeforeUnmount(() => {
   color: transparent;
 }
 
-/* 底栏 */
+/* 底栏（LX Music 播放详情页布局） */
 .pv-bottom {
   position: relative;
   z-index: 3;
   flex: none;
-  height: 88px;
-  padding: 4px clamp(20px, 3vw, 38px) 6px;
+  height: 106px;
+  padding: 10px clamp(20px, 3vw, 38px) 11px;
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 1px;
+  align-items: center;
+  gap: clamp(16px, 2.4vw, 30px);
   background: rgba(7, 10, 13, 0.58);
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   backdrop-filter: blur(22px) saturate(1.15);
   -webkit-backdrop-filter: blur(22px) saturate(1.15);
 }
-.pv-progress {
+.pv-bottom-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pv-tool-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.pv-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.pv-tool-btn {
+  height: 28px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color 0.13s var(--ease), background-color 0.13s var(--ease);
+  flex: none;
+}
+.pv-tool-btn:hover:not(:disabled) {
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.075);
+}
+.pv-tool-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.pv-tool-btn.active {
+  color: #7bcbf6;
+}
+.pv-tool-label {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.pv-tool-count {
+  font-size: 11px;
+  line-height: 1;
+}
+.pv-tools-extra {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+}
+.pv-progress-line {
+  display: flex;
+  align-items: center;
   width: 100%;
   min-width: 0;
 }
-.pv-time {
-  width: 40px;
-  flex: none;
+.pv-progress-slider {
+  width: 100%;
+  height: 18px;
+}
+.pv-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 15px;
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.52);
+  line-height: 1.2;
+  color: rgba(255, 255, 255, 0.5);
   letter-spacing: 0.01em;
 }
-.pv-time:first-child {
-  text-align: right;
+.pv-status {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pv-status-dot {
+  width: 5px;
+  height: 5px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.3);
+  flex: none;
+}
+.pv-status-dot.on {
+  background: #3daee9;
+  box-shadow: 0 0 8px rgba(61, 174, 233, 0.85);
 }
 
 /* 深色滑块 */
@@ -1320,71 +1455,9 @@ onBeforeUnmount(() => {
 .pv-slider:active::-webkit-slider-thumb {
   transform: scale(1.18);
 }
-.pv-progress .pv-slider {
-  flex: 1;
-  min-width: 0;
-}
 .pv-vol {
-  width: 92px;
+  width: 82px;
   flex: none;
-}
-.pv-ctrls {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-  gap: 12px;
-  height: 52px;
-  min-width: 0;
-}
-.pv-ctrls-side {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.pv-ctrls-side.is-right {
-  justify-content: flex-end;
-  gap: 4px;
-}
-.pv-mode-label {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.52);
-  white-space: nowrap;
-}
-.pv-ctrls-center {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 15px;
-}
-.pv-skip {
-  width: 38px;
-  height: 38px;
-}
-.pv-play-btn {
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: #3daee9;
-  color: #fff;
-  box-shadow: 0 4px 18px rgba(61, 174, 233, 0.35);
-  transition: background-color 0.13s var(--ease), transform 0.1s var(--ease), opacity 0.13s var(--ease);
-}
-.pv-play-btn:hover:not(:disabled) {
-  background: #52bbf1;
-}
-.pv-play-btn:active:not(:disabled) {
-  transform: scale(0.95);
-}
-.pv-play-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-.pv-play-glyph {
   margin-left: 2px;
 }
 .pv-trial-pill {
@@ -1392,7 +1465,6 @@ onBeforeUnmount(() => {
   padding: 0 6px;
   display: inline-flex;
   align-items: center;
-  margin-right: 3px;
   border-radius: 4px;
   background: rgba(240, 160, 60, 0.18);
   color: #ffd28c;
@@ -1405,7 +1477,6 @@ onBeforeUnmount(() => {
   padding: 0 8px;
   display: inline-flex;
   align-items: center;
-  margin-right: 2px;
   border-radius: 4px;
   border: 1px solid rgba(61, 174, 233, 0.32);
   background: rgba(61, 174, 233, 0.16);
@@ -1418,6 +1489,47 @@ onBeforeUnmount(() => {
 }
 .pv-quality-pill:hover {
   background: rgba(61, 174, 233, 0.28);
+}
+.pv-play-controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #3daee9;
+}
+.pv-big-btn {
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #3daee9;
+  cursor: pointer;
+  transition: background-color 0.13s var(--ease), transform 0.1s var(--ease), opacity 0.13s var(--ease);
+}
+.pv-big-btn:hover:not(:disabled) {
+  background: rgba(61, 174, 233, 0.13);
+}
+.pv-big-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.pv-big-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.pv-big-btn.is-play {
+  width: 62px;
+  height: 62px;
+}
+.pv-big-btn .lx-icon {
+  filter: drop-shadow(0 3px 10px rgba(61, 174, 233, 0.28));
+}
+.pv-play-glyph {
+  margin-left: 3px;
 }
 
 /* 队列抽屉 */
@@ -1840,8 +1952,9 @@ onBeforeUnmount(() => {
     gap: 42px;
     padding: 0 34px 6px;
   }
-  .pv-mode-label,
-  .pv-vol {
+  .pv-tool-label,
+  .pv-vol,
+  .pv-vol-btn {
     display: none;
   }
 }
@@ -1869,7 +1982,10 @@ onBeforeUnmount(() => {
     padding-bottom: 11px;
   }
   .pv-bottom {
-    height: 82px;
+    height: 98px;
+  }
+  .pv-tool-row {
+    display: none;
   }
 }
 

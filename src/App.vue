@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppSidebar from '@/components/AppSidebar.vue'
 import TopBar from '@/components/TopBar.vue'
 import PlayerBar from '@/components/PlayerBar.vue'
+import LxIconSprite from '@/components/LxIconSprite.vue'
 import QueuePanel from '@/components/QueuePanel.vue'
 import AddToPlaylistModal from '@/components/AddToPlaylistModal.vue'
 import ToastHost from '@/components/ToastHost.vue'
@@ -209,6 +210,7 @@ onBeforeUnmount(() => {
       <QueuePanel />
     </div>
 
+    <LxIconSprite />
     <AddToPlaylistModal />
     <ToastHost :raised="!standalone" />
   </div>

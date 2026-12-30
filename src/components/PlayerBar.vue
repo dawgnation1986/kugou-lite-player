@@ -2,25 +2,17 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  Captions,
   Heart,
   ListMusic,
-  ListOrdered,
   Loader2,
   Minimize2,
   Music2,
-  Pause,
-  Play,
-  Repeat,
-  Repeat1,
-  Shuffle,
-  SkipBack,
-  SkipForward,
   Volume1,
   Volume2,
   VolumeX,
 } from 'lucide-vue-next'
 import CoverImage from './CoverImage.vue'
+import LxIcon from './LxIcon.vue'
 import { api, type Track } from '@/api'
 import { formatCount, formatDuration } from '@/utils/format'
 import { playModeLabel, usePlayerStore } from '@/stores/player'
@@ -36,10 +28,10 @@ const route = useRoute()
 const track = computed(() => player.currentTrack)
 const modeLabel = computed(() => `播放模式：${playModeLabel(player.mode)}（点击切换）`)
 const modeIcon = computed(() => {
-  if (player.mode === 'repeat') return Repeat
-  if (player.mode === 'repeat-one') return Repeat1
-  if (player.mode === 'shuffle') return Shuffle
-  return ListOrdered
+  if (player.mode === 'repeat') return 'list-loop'
+  if (player.mode === 'repeat-one') return 'single-loop'
+  if (player.mode === 'shuffle') return 'list-random'
+  return 'list-order'
 })
 
 const QUALITY_FALLBACK: Record<string, string> = { '128': '标准', '320': '高品', flac: 'FLAC', high: 'Hi-Res' }
@@ -135,10 +127,10 @@ async function onLike() {
     <div class="pb-center">
       <div class="pb-controls">
         <button class="icon-btn mode-btn" type="button" :title="modeLabel" @click="player.cycleMode()">
-          <component :is="modeIcon" :size="17" />
+          <LxIcon :name="modeIcon" :size="18" />
         </button>
         <button class="icon-btn" type="button" title="上一首 (Ctrl + ←)" :disabled="!player.queue.length" @click="player.prev()">
-          <SkipBack :size="19" fill="currentColor" :stroke-width="1.2" />
+          <LxIcon name="prevMusic" :size="21" />
         </button>
         <button
           class="play-btn"
@@ -148,11 +140,10 @@ async function onLike() {
           @click="player.togglePlay()"
         >
           <Loader2 v-if="player.loadingTrack" :size="19" class="spin" />
-          <Pause v-else-if="player.playing" :size="19" fill="currentColor" :stroke-width="0" />
-          <Play v-else :size="19" fill="currentColor" :stroke-width="0" class="play-glyph" />
+          <LxIcon v-else :name="player.playing ? 'pause' : 'play'" :size="19" :class="{ 'play-glyph': !player.playing }" />
         </button>
         <button class="icon-btn" type="button" title="下一首 (Ctrl + →)" :disabled="!player.queue.length" @click="player.next()">
-          <SkipForward :size="19" fill="currentColor" :stroke-width="1.2" />
+          <LxIcon name="nextMusic" :size="21" />
         </button>
         <button
           class="quality-pill"
@@ -203,7 +194,7 @@ async function onLike() {
         title="沉浸播放页 / 歌词"
         @click="openPlayer"
       >
-        <Captions :size="18" />
+        <LxIcon name="text" :size="18" />
       </button>
       <button
         class="icon-btn"

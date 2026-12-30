@@ -1,11 +1,12 @@
 # 概念播放器 · Kugou Lite
 
-**v1.4.1** · 拿来就能用的酷狗概念版第三方桌面播放器：**Vue 3 + Vite + TypeScript + Pinia** 前端，**Electron** 桌面外壳，后端是 **Express** 代理并内置 [KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi)（`platform=lite`，即酷狗概念版接口，v1.4 起在本地服务进程内直接加载）。
+**v1.5.0** · 拿来就能用的酷狗概念版第三方桌面播放器：**Vue 3 + Vite + TypeScript + Pinia** 前端，**Electron** 桌面外壳，后端是 **Express** 代理并内置 [KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi)（`platform=lite`，即酷狗概念版接口，v1.4 起在本地服务进程内直接加载）。
 
 界面走 KDE Breeze 的浅/深蓝灰路线：纯色分层、细边框、Lucide 线性图标、Inter + 系统字体，不做渐变霓虹和拟物玻璃。登录/注册页保留浅色双栏 + 三 tab（扫码 / 手机 / 注册指引）。
 
 - GitHub 仓库：<https://github.com/dawgnation1986/kugou-lite-player>
 - 最新版下载：<https://github.com/dawgnation1986/kugou-lite-player/releases/latest>
+- v1.5.0 新版：`release/KugouLitePlayer-1.5.0-win-x64.zip`
 - v1.4.1 修复包：`release/KugouLitePlayer-1.4.1-win-x64.zip`
 
 ![v1.4 设置 · 侧边栏分类与 7 段均衡器](screenshots/99-v14-settings-playback-eq.png)
@@ -21,6 +22,12 @@
 | ![本地数据](screenshots/102-v14-settings-local-db.png) | ![听歌统计](screenshots/107-v14-stats.png) | ![迷你播放器](screenshots/114-electron-v14-mini.png) |
 
 ---
+
+## v1.5.0 更新内容
+- 以 v1.4.1 的界面与代码为基准，移植 LX Music 的播放器控制布局与图标集：
+  - 沉浸播放页底栏改为 LX Music 风格：左侧一排小工具图标（定位歌词 / 评论 / 添加到歌单 / 均衡器 / 播放模式 / 音量），全宽进度条，右下角大号上一首、播放/暂停、下一首按钮；
+  - 底部播放条、迷你播放器、沉浸播放页的播放控制、播放模式、歌词/评论/歌单等图标换成 LX Music 图标；
+  - 服务端同步合入 dfid 设备注册修复，避免 `dfid=undefined` 引起“本次请求需要验证”。
 
 ## v1.4.1 修复内容（Windows 白屏）
 
