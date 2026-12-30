@@ -235,9 +235,9 @@ async function onLike() {
 .player-bar {
   height: var(--player-h);
   display: grid;
-  grid-template-columns: minmax(200px, 1fr) minmax(340px, 1.5fr) minmax(200px, 1fr);
+  grid-template-columns: minmax(170px, 0.9fr) minmax(400px, 1.7fr) minmax(340px, 1fr);
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   padding: 0 16px;
   background: var(--player-bg);
   border-top: 1px solid var(--border);
@@ -445,7 +445,7 @@ a.pb-title:hover {
   margin-right: 2px;
   flex: none;
 }
-.vol-slider {
+.pb-right .vol-slider {
   width: 86px;
   flex: none;
   margin-left: 4px;
@@ -457,8 +457,8 @@ a.pb-title:hover {
 }
 @media (max-width: 1000px) {
   .player-bar {
-    grid-template-columns: minmax(160px, 0.9fr) minmax(300px, 1.5fr) minmax(120px, 0.7fr);
-    gap: 10px;
+    grid-template-columns: minmax(150px, 0.8fr) minmax(300px, 1.4fr) minmax(240px, 0.9fr);
+    gap: 8px;
     padding: 0 12px;
   }
   .quality-pill {
