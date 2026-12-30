@@ -99,7 +99,7 @@ const vipLoading = ref(false)
 const isVip = ref<boolean | null>(null)
 
 const levelText = computed(() => (user.user?.level ? `Lv.${user.user.level}` : ''))
-const appVersion = computed(() => health.value?.version || '1.5.0')
+const appVersion = computed(() => health.value?.version || '1.6.0')
 const isDesktop = computed(() => Boolean((window as any).kgDesktop?.isDesktop))
 
 function desktopBridge(): any {

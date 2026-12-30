@@ -1,12 +1,13 @@
 # 概念播放器 · Kugou Lite
 
-**v1.5.0** · 拿来就能用的酷狗概念版第三方桌面播放器：**Vue 3 + Vite + TypeScript + Pinia** 前端，**Electron** 桌面外壳，后端是 **Express** 代理并内置 [KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi)（`platform=lite`，即酷狗概念版接口，v1.4 起在本地服务进程内直接加载）。
+**v1.6.0** · 拿来就能用的酷狗概念版第三方桌面播放器：**Vue 3 + Vite + TypeScript + Pinia** 前端，**Electron** 桌面外壳，后端是 **Express** 代理并内置 [KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi)（`platform=lite`，即酷狗概念版接口，v1.4 起在本地服务进程内直接加载）。
 
 界面走 KDE Breeze 的浅/深蓝灰路线：纯色分层、细边框、Lucide 线性图标、Inter + 系统字体，不做渐变霓虹和拟物玻璃。登录/注册页保留浅色双栏 + 三 tab（扫码 / 手机 / 注册指引）。
 
 - GitHub 仓库：<https://github.com/dawgnation1986/kugou-lite-player>
 - 最新版下载：<https://github.com/dawgnation1986/kugou-lite-player/releases/latest>
-- v1.5.0 新版：`release/KugouLitePlayer-1.5.0-win-x64.zip`
+- v1.6.0 新版：`release/KugouLitePlayer-1.6.0-win-x64.zip`
+- v1.5.0：`release/KugouLitePlayer-1.5.0-win-x64.zip`
 - v1.4.1 修复包：`release/KugouLitePlayer-1.4.1-win-x64.zip`
 
 ![v1.4 设置 · 侧边栏分类与 7 段均衡器](screenshots/99-v14-settings-playback-eq.png)
@@ -20,6 +21,27 @@
 | 本地数据与 SQLite 账户 | 听歌统计 | 迷你播放器（Electron） |
 | --- | --- | --- |
 | ![本地数据](screenshots/102-v14-settings-local-db.png) | ![听歌统计](screenshots/107-v14-stats.png) | ![迷你播放器](screenshots/114-electron-v14-mini.png) |
+
+| 超级沉浸模式 · 全屏粒子舞台 | 视觉控制台 |
+| --- | --- |
+| ![超级沉浸模式](screenshots/120-v16-super-immersive.png) | ![超级沉浸控制台](screenshots/121-v16-super-console.png) |
+
+---
+
+## v1.6.0 更新内容（超级沉浸模式）
+
+以 Kugou Lite Player 自己的播放页、播放内核、账号/歌单/KRC 歌词为基准，新增全屏「超级沉浸模式」，不是换壳或改用其他播放器：
+
+- **入口**：打开任意歌曲的沉浸播放页 `/player`，顶栏「更多」和全屏按钮之间点 **超级沉浸**（星星图标）进入；默认自动请求窗口全屏。
+- **全屏粒子舞台**：Canvas 2D 绘制层深粒子、围绕歌词的椭圆星环和光斑，亮度/尺寸随真实音频能量与低频脉动；AnalyserNode 接在 EQ 链之后（`src/stores/player.ts` 的 `getAudioAnalyser()`），拿不到频谱或静音时自动用合成节拍兜底；鼠标移动带轻微视差。
+- **电影镜头**：电影镜头（宽景 / 推进 / 侧移每 15 秒自动换机位）、环绕（缓慢呼吸旋转）、静止三种，舞台用 CSS 3D 变量驱动，不增加 WebGL 依赖。
+- **3D 歌词舞台**：歌词字体改用内置 Noto Serif SC 700（思源宋体，随构建打包，不联网加载字体）；当前句大字在中央，前后句按距离透视缩小/后移/模糊，背后有一层模糊回声字；KRC 逐字高亮与播放时钟保持同步。
+- **3D 歌单架**：窗口内 ±4 张当前队列封面按透视排开，当前曲目居中抬起；支持鼠标/触摸左右拖拽、滚轮浏览、点击任意封面直接切歌；窗口窄于 1180px 自动收起。
+- **底部玻璃控制栏**：上一首 / 播放暂停 / 下一首、红心喜欢、播放模式、全屏切换、退出、进度条、时间与队列序号；顶部保留控制台与全屏按钮。
+- **视觉控制台（按 `C` 或点顶栏右侧第一个按钮）**：镜头运动、粒子浓度（少量 / 适中 / 星海）、色彩氛围（封面取色 / 极光青 / 落日橙 / 紫夜）、3D 歌单架开关；修改即时生效并写入 `localStorage` 的 `kg.superImmersive.v1`，下次进入自动恢复。封面取色失败时按曲目 hash 回退到稳定的纯色氛围。
+- **自动隐藏 UI**：无操作 3.8 秒后顶栏、控制台按钮、歌单架和底栏淡出，只留歌词与粒子；移动鼠标或按任意控制键重新出现；控制台打开或拖拽歌单架时不会隐藏。
+- **快捷键**：`Esc` 退出超级沉浸并恢复播放页（全屏时 Electron/Chromium 会先接管 Esc 退出全屏，再联动退出超级沉浸；非全屏时若控制台打开，先关控制台）；`C` 开关控制台，`F` 切换全屏，`←` / `→` 上一首/下一首，`Space` 播放/暂停（沿用 App 全局）；顶部“全屏”与 `F` 不会把超级沉浸整层关掉（`toggleFullscreen` 退出全屏时会立刻清掉自动全屏标记，避免 Electron 延迟发出的 `fullscreenchange` 误触发退出）。
+- **其他**：红心喜欢直接复用现有喜欢接口（本地歌曲不支持时给出提示）；退出后自动清理 `overflow: hidden`、恢复播放页和全屏状态；`prefers-reduced-motion` 下关闭镜头漂移并降低粒子动效；新增依赖 `@fontsource/noto-serif-sc@6.0.1`（构建产物增加约 4~5MB 字体子集）。
 
 ---
 
@@ -97,13 +119,13 @@
 ## 功能清单（v1.4 完整）
 
 - **发现音乐 / 每日推荐 / 私人漫游 / 场景电台 / 排行榜 / 搜索**：与 v1.3 一致（9 个场景电台入口、FM 漫游、56 个榜单、单曲/歌单/歌手/专辑搜索与详情页）。
-- **沉浸播放页 `/player`**：模糊封面背景、KRC 逐字歌词、评论抽屉、喜欢 + 收藏数、添加到歌单、倍速 0.75x~2x、定时关闭、全屏、队列、歌手/专辑跳转、复制歌曲信息；本地曲目自动隐藏在线歌词/评论/歌手链接。
+- **沉浸播放页 `/player`**：模糊封面背景、KRC 逐字歌词、评论抽屉、喜欢 + 收藏数、添加到歌单、倍速 0.75x~2x、定时关闭、全屏、**超级沉浸模式**（全屏粒子舞台 + 3D 歌词 + 3D 歌单架 + 视觉控制台，v1.6.0）、队列、歌手/专辑跳转、复制歌曲信息；本地曲目自动隐藏在线歌词/评论/歌手链接。
 - **底部播放条**：进度、播放模式、上一首/播放/下一首、音质切换、喜欢 + 收藏数、沉浸页、**迷你播放器**、队列、静音与音量。
 - **侧边栏**：新增「本地音乐」「听歌统计」入口；歌单分组折叠 + 重命名/删除/取消收藏/播放全部；底部账号卡片、设置、主题切换。
 - **设置页（侧边栏分类）**：外观主题、音质四档、7 段 EQ、账号与 VIP（手动/自动领取、退出登录）、托盘与后台（关闭最小化到托盘、立即隐藏）、本地数据（SQLite 路径/大小/表计数/账户/内存进程列表）、云端更新（线路测速、线程数、分片进度、SHA-256、自动解压、重启安装、重试解压、打开文件夹）、系统与关于（服务状态、快捷键、免责声明）。
 - **登录 / 注册**：扫码（2.2 秒轮询）、手机号 + 验证码 + 多账号、注册 3 步官方指引、协议确认、游客逛逛；登录态落盘 `session.json` + SQLite。
 - **常驻后台 + 系统托盘**：关闭主窗口默认最小化托盘继续播放；托盘右键显示主窗口 / 当前歌曲 / 播放暂停 / 上下一首 / 喜欢 / 迷你播放器 / 关闭时最小化 / 退出。
-- **快捷键**：`Space` 播放/暂停，`Ctrl+K` 聚焦搜索，`Ctrl+←/→` 上一首/下一首，`Esc` 逐层关闭，`F12` 开发者工具，`F5` 刷新，全局媒体播放/暂停/上一首/下一首/停止。
+- **快捷键**：`Space` 播放/暂停，`Ctrl+K` 聚焦搜索，`Ctrl+←/→` 上一首/下一首，`Esc` 逐层关闭，`F12` 开发者工具，`F5` 刷新，全局媒体播放/暂停/上一首/下一首/停止；超级沉浸内另有 `C` 控制台、`F` 全屏、`←/→` 切歌。
 
 ---
 
@@ -111,7 +133,7 @@
 
 ### 方式一：Windows 免安装包（推荐）
 
-1. 解压 `release/KugouLitePlayer-1.4.1-win-x64.zip`（或从 [GitHub Releases](https://github.com/dawgnation1986/kugou-lite-player/releases/latest) 下载）到一个**有写入权限的目录**，例如 `D:\KugouLitePlayer`（不要放 `C:\Program Files`）。
+1. 解压 `release/KugouLitePlayer-1.6.0-win-x64.zip`（或从 [GitHub Releases](https://github.com/dawgnation1986/kugou-lite-player/releases/latest) 下载）到一个**有写入权限的目录**，例如 `D:\KugouLitePlayer`（不要放 `C:\Program Files`）。
 2. 双击 **`Kugou Lite Player.exe`**。程序自动在 `127.0.0.1` 选空闲端口启动本地服务并加载界面。
 3. 数据全部在 exe 同级 `data/` 下；旧版 v1.3 首次启动会自动迁移旧 AppData 数据过来。
 4. 关闭窗口默认最小化到托盘继续播放；彻底退出请右键托盘图标 →「退出概念播放器」，或在 设置 → 托盘与后台 关掉开关。

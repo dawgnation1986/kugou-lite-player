@@ -38,6 +38,7 @@ let sleepInterval = 0
 let statsToken = 0
 let audioCtx: AudioContext | null = null
 let audioSource: MediaElementAudioSourceNode | null = null
+let audioAnalyser: AnalyserNode | null = null
 let eqFilters: BiquadFilterNode[] = []
 let statsInterval = 0
 
@@ -77,13 +78,25 @@ function ensureAudioGraph(): AudioContext | null {
       node.connect(f)
       node = f
     }
-    node.connect(audioCtx.destination)
+    audioAnalyser = audioCtx.createAnalyser()
+    audioAnalyser.fftSize = 256
+    audioAnalyser.smoothingTimeConstant = 0.82
+    node.connect(audioAnalyser)
+    audioAnalyser.connect(audioCtx.destination)
   } catch {
     audioCtx = null
     audioSource = null
+    audioAnalyser = null
     eqFilters = []
   }
   return audioCtx
+}
+
+/** 超级沉浸模式读取频谱用：复用现有播放音频图，不额外接管 audio 元素 */
+export function getAudioAnalyser(): AnalyserNode | null {
+  const ctx = ensureAudioGraph()
+  if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {})
+  return audioAnalyser
 }
 
 function applyEqToGraph(enabled: boolean, gains: number[]) {

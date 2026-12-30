@@ -24,6 +24,7 @@ import {
   Repeat,
   Repeat1,
   Shuffle,
+  Sparkles,
   SkipBack,
   SkipForward,
   Trash2,
@@ -36,6 +37,7 @@ import { api, type CommentItem, type Track } from '@/api'
 import CoverImage from '@/components/CoverImage.vue'
 import LxIcon from '@/components/LxIcon.vue'
 import QueueList from '@/components/QueueList.vue'
+import SuperImmersive from '@/components/SuperImmersive.vue'
 import { findActiveLine, parseLyrics, type LyricLine, type LyricWord } from '@/utils/lrc'
 import { formatCount, formatDuration } from '@/utils/format'
 import { playModeLabel, usePlayerStore } from '@/stores/player'
@@ -54,6 +56,7 @@ const queueOpen = ref(false)
 const commentsOpen = ref(false)
 const moreOpen = ref(false)
 const isFullscreen = ref(false)
+const superOpen = ref(false)
 
 const commentTotal = ref(0)
 const collectCount = ref(0)
@@ -180,6 +183,7 @@ function onFullscreenChange() {
 }
 
 function onWindowKeydown(e: KeyboardEvent) {
+  if (superOpen.value) return
   if (e.key === 'Escape') {
     if (moreOpen.value) {
       moreOpen.value = false
@@ -597,9 +601,18 @@ onBeforeUnmount(() => {
             </Transition>
           </div>
           <button
+            class="pv-ghost-btn pv-super-entry"
+            type="button"
+            title="超级沉浸：Mineradio 风格粒子舞台 / 3D 歌词 / 3D 歌单架"
+            @click="superOpen = true"
+          >
+            <Sparkles :size="15" />
+            超级沉浸
+          </button>
+          <button
             class="pv-icon-btn"
             type="button"
-            :title="isFullscreen ? '退出全屏' : '全屏沉浸'"
+            :title="isFullscreen ? '退出全屏' : '全屏'"
             @click="toggleFullscreen"
           >
             <component :is="isFullscreen ? Minimize2 : Maximize2" :size="17" />
@@ -952,6 +965,14 @@ onBeforeUnmount(() => {
         去发现音乐
       </RouterLink>
     </div>
+
+    <SuperImmersive
+      v-if="superOpen && track"
+      :lyrics-raw="lyricsRaw"
+      :lyrics-state="lyricsState"
+      :lyrics-message="lyricsMessage"
+      @close="superOpen = false"
+    />
   </div>
 </template>
 
@@ -1061,6 +1082,16 @@ onBeforeUnmount(() => {
   background: rgba(255, 255, 255, 0.14);
   font-size: 10.5px;
   text-align: center;
+}
+.pv-super-entry {
+  border-color: rgba(var(--accent-rgb, 61, 174, 233), 0.36);
+  background: linear-gradient(135deg, rgba(61, 174, 233, 0.22), rgba(123, 203, 246, 0.1));
+  color: #e2f3fd;
+}
+.pv-super-entry:hover {
+  border-color: rgba(123, 203, 246, 0.6);
+  background: linear-gradient(135deg, rgba(61, 174, 233, 0.34), rgba(123, 203, 246, 0.18));
+  color: #fff;
 }
 .pv-icon-btn {
   width: 34px;
